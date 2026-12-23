@@ -1040,17 +1040,40 @@ impl Win {
             let path = project.path.clone();
             match project.folder() {
                 Ok(folder) => {
+                    let (send, errors) = std::sync::mpsc::channel();
                     let job = std::thread::spawn(move || {
                         let now = omaquill::project::timestamp();
                         let dir = omaquill::state::backup_dir();
                         if let Err(e) = omaquill::project::backup_folder(&folder, &dir, keep, &now)
                         {
-                            eprintln!("omaquill: backup of {} failed: {e}", path.display());
+                            let message =
+                                format!("Automatic backup failed for {}: {e}", path.display());
+                            eprintln!("omaquill: {message}");
+                            let _ = send.send(message);
                         }
                     });
                     *self.backup_job.borrow_mut() = Some(job);
+                    let weak = Rc::downgrade(self);
+                    glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                        match errors.try_recv() {
+                            Ok(message) => {
+                                if let Some(win) = weak.upgrade() {
+                                    win.toast(&message);
+                                }
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                return glib::ControlFlow::Continue;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                        }
+                        glib::ControlFlow::Break
+                    });
                 }
-                Err(e) => eprintln!("omaquill: backup of {} failed: {e}", path.display()),
+                Err(e) => {
+                    let message = format!("Automatic backup failed for {}: {e}", path.display());
+                    eprintln!("omaquill: {message}");
+                    self.toast(&message);
+                }
             }
         }
         omaquill::state::add_recent(&project.path);
@@ -1556,7 +1579,9 @@ impl Win {
         if self.project.borrow().is_none() {
             return;
         }
-        self.save_now();
+        if !self.save_now() {
+            return;
+        }
         let keep = self.settings.borrow().backups.max(1);
         let made = match self.project.borrow().as_ref() {
             Some(p) => p.backup(&omaquill::state::backup_dir(), keep),

@@ -777,7 +777,9 @@ fn a_pdf_with_tabs_after_a_styled_lead_in_keeps_two_hyphenated_lines_at_most() {
         let dir = scratch(&format!("tabs-{}", font.replace(' ', "-")));
         let file = dir.0.join("out.pdf");
         std::fs::write(&file, &bytes).unwrap();
+        // Reading order can join words across printed line breaks.
         let out = Command::new("pdftotext")
+            .arg("-layout")
             .arg(&file)
             .arg("-")
             .output()
@@ -1336,4 +1338,17 @@ fn the_compile_command_follows_only_the_system_stream_links() {
     assert!(replaced.unwrap(), "the link in /dev/shm was followed");
     assert_eq!(written.unwrap(), expected);
     assert_eq!(std::fs::read(&secret).unwrap(), b"keep");
+}
+
+#[test]
+fn compile_infers_a_mixed_case_extension() {
+    let dir = scratch("mixed-case");
+    let out = dir.0.join("Book.Md");
+    let made = Command::new(renderer())
+        .args(["compile", "tests/fixtures/Lighthouse.scriv"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    assert_eq!(std::fs::read(out).unwrap(), compiled_markdown(&dir));
 }

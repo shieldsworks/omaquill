@@ -159,7 +159,7 @@ fn compile_cli(args: &[String]) -> Result<(), String> {
             let ext = out.extension().and_then(|e| e.to_str()).unwrap_or("");
             Format::ALL
                 .into_iter()
-                .find(|f| f.extension() == ext)
+                .find(|f| f.extension().eq_ignore_ascii_case(ext))
                 .ok_or(
                     "give --format, or an output name ending .docx .pdf .epub .md .txt or .rtf",
                 )?
@@ -261,4 +261,13 @@ fn names_a_stream(out: &Path) -> bool {
         || in_dir("/dev/fd")
         || in_dir("/proc/self/fd")
         || (in_dir("/dev") && name.starts_with("tty"))
+}
+
+#[test]
+fn reopening_after_the_last_broker_drops() {
+    let available = omaquill::enchant::Broker::open("en_US").is_some();
+    assert_eq!(
+        omaquill::enchant::Broker::open("en_US").is_some(),
+        available
+    );
 }
