@@ -697,9 +697,8 @@ pub(super) mod tests {
         text
     }
 
-    /// A window on a new project whose one chapter is `text`, with the
-    /// Compile dialog open. Returns the chapter's id too.
-    fn compile_window(tag: &str, text: &str) -> (Scratch, Rc<Win>, CompileUi, String) {
+    /// A window on a new project whose one chapter is `text`.
+    fn project_window(tag: &str, text: &str) -> (Scratch, Rc<Win>, String) {
         let dir =
             std::env::temp_dir().join(format!("omaquill-compile-ui-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -723,6 +722,11 @@ pub(super) mod tests {
         let win = Win::new(&app);
         win.open_project(&path);
         win.window.present();
+        (dir, win, chapter)
+    }
+
+    fn compile_window(tag: &str, text: &str) -> (Scratch, Rc<Win>, CompileUi, String) {
+        let (dir, win, chapter) = project_window(tag, text);
         win.show_compile();
         let ui = dialog_ui(&win);
         pump(Duration::from_millis(200));
@@ -759,10 +763,8 @@ pub(super) mod tests {
         let backups = omaquill::state::backup_dir();
         std::fs::create_dir_all(backups.parent().unwrap()).unwrap();
         std::fs::File::create_new(&backups).unwrap();
-        let (dir, win, ui, chapter) = compile_window("SaveError", "original");
+        let (dir, win, chapter) = project_window("SaveError", "original");
         win.join_backup_reader();
-        ui.dialog.close();
-        pump_until(|| win.window.visible_dialog().is_none());
         pump_until(|| win.last_toast.borrow().contains("Automatic backup failed"));
         std::fs::remove_file(&backups).unwrap();
         win.show_item(&chapter);
