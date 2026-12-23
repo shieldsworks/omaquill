@@ -406,7 +406,6 @@ pub(crate) mod tests {
     use super::*;
     use gtk::subclass::prelude::*;
     use std::pin::Pin;
-    use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
@@ -529,7 +528,6 @@ pub(crate) mod tests {
         #[derive(Default)]
         pub struct Provider {
             pub total: Cell<Option<usize>>,
-            pub sent: Rc<Cell<usize>>,
         }
 
         #[glib::object_subclass]
@@ -554,10 +552,11 @@ pub(crate) mod tests {
             ) -> Pin<Box<dyn Future<Output = Result<(), glib::Error>> + 'static>> {
                 let stream = stream.clone();
                 let total = self.total.get();
-                let sent = Rc::clone(&self.sent);
+                // Each clipboard reader requests its own complete stream.
+                let mut sent = 0;
                 Box::pin(async move {
                     loop {
-                        let left = total.map_or(CHUNK, |t| t - sent.get()).min(CHUNK);
+                        let left = total.map_or(CHUNK, |t| t - sent).min(CHUNK);
                         if left == 0 {
                             break;
                         }
@@ -565,7 +564,7 @@ pub(crate) mod tests {
                             .write_all_future(vec![b'a'; left], io_priority)
                             .await
                             .map_err(|(_, e)| e)?;
-                        sent.set(sent.get() + left);
+                        sent += left;
                     }
                     stream.close_future(io_priority).await
                 })
@@ -588,13 +587,12 @@ pub(crate) mod tests {
 
     /// Puts `total` bytes, or an endless stream, on the clipboard from a
     /// second connection to the display. Returns that display, which must
-    /// outlive the paste, and the count of bytes it sent.
-    fn foreign_clipboard(total: Option<usize>) -> Option<(gdk::Display, Rc<Cell<usize>>)> {
+    /// outlive the paste.
+    fn foreign_clipboard(total: Option<usize>) -> Option<gdk::Display> {
         let ours = gdk::Display::default()?;
         let other = gdk::Display::open(Some(&ours.name()))?;
         let provider: Provider = glib::Object::new();
         provider.imp().total.set(total);
-        let sent = Rc::clone(&provider.imp().sent);
         other
             .clipboard()
             .set_content(Some(provider.upcast_ref::<gdk::ContentProvider>()))
@@ -604,7 +602,7 @@ pub(crate) mod tests {
             || !clipboard.is_local() && clipboard.formats().contains_type(glib::Type::STRING),
             Duration::from_secs(2),
         );
-        (!clipboard.is_local()).then_some((other, sent))
+        (!clipboard.is_local()).then_some(other)
     }
 
     fn texts_under(root: &gtk::Widget) -> Vec<gtk::Text> {
@@ -644,7 +642,7 @@ pub(crate) mod tests {
         let ed = super::super::Editor::new(true);
         guard(ed.root.upcast_ref());
         let find = find_field(&ed);
-        let Some((other, _)) = foreign_clipboard(Some(2 * LIMIT)) else {
+        let Some(other) = foreign_clipboard(Some(2 * LIMIT)) else {
             eprintln!("no second display connection; foreign paste check skipped");
             return;
         };
@@ -664,20 +662,20 @@ pub(crate) mod tests {
         let ed = super::super::Editor::new(true);
         guard(ed.root.upcast_ref());
         let find = find_field(&ed);
-        let Some((other, _)) = foreign_clipboard(Some(60_000)) else {
+        let Some(other) = foreign_clipboard(Some(60_000)) else {
             eprintln!("no second display connection; foreign paste check skipped");
             return;
         };
         paste_into(&find, true);
         assert_eq!(find.text().len(), 60_000);
         other.close();
-        let (other, _) = foreign_clipboard(Some(8_000)).expect("the clipboard answered once");
+        let other = foreign_clipboard(Some(8_000)).expect("the clipboard answered once");
         ed.view.emit_paste_clipboard();
         pump_until(|| !READING.get(), DEADLINE + Duration::from_secs(1));
         assert_eq!(ed.buffer.char_count(), 8_000);
         other.close();
         // 300,000 characters with no break would freeze text view layout.
-        let (other, _) = foreign_clipboard(Some(300_000)).expect("the clipboard answered twice");
+        let other = foreign_clipboard(Some(300_000)).expect("the clipboard answered twice");
         ed.view.emit_paste_clipboard();
         pump_until(|| !READING.get(), DEADLINE + Duration::from_secs(1));
         assert_eq!(
@@ -725,7 +723,7 @@ pub(crate) mod tests {
                 .iter()
                 .any(|t| t.text().len() == n)
         };
-        let (other, _) = foreign_clipboard(Some(2 * LIMIT)).expect("the clipboard answered");
+        let other = foreign_clipboard(Some(2 * LIMIT)).expect("the clipboard answered");
         assert!(press("ctrl+v"));
         pump_until(|| false, Duration::from_millis(300));
         pump_until(|| !READING.get(), DEADLINE + Duration::from_secs(1));
@@ -733,7 +731,7 @@ pub(crate) mod tests {
         other.close();
         for (keys, n) in [("ctrl+v", 300), ("shift+Insert", 400)] {
             gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
-            let (other, _) = foreign_clipboard(Some(n)).expect("the clipboard answered again");
+            let other = foreign_clipboard(Some(n)).expect("the clipboard answered again");
             assert!(press(keys));
             pump_until(|| entry_holds(n), DEADLINE);
             assert!(entry_holds(n), "{keys}: the paste did not reach the entry");

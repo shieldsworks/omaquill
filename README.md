@@ -263,6 +263,9 @@ mise lint          # rustfmt + clippy, warnings denied
 mise start         # build and run
 ```
 
+The PDF tests need DejaVu Serif, Sans, and Sans Mono (`ttf-dejavu` on Arch,
+`fonts-dejavu-core` on Debian and Ubuntu).
+
 The tests use `tests/fixtures/Lighthouse.scriv`, a small made-up project
 laid out the way Scrivener 3 writes one. To also run a real project through
 the reader, the GTK round trip, and a comparison with Scrivener's own

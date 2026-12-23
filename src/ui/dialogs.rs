@@ -383,7 +383,9 @@ impl Win {
             self.toast("Open a project first");
             return;
         };
-        self.save_now();
+        if !self.save_now() {
+            return;
+        }
         opts.author = self.settings.borrow().author.clone();
 
         let formats: Vec<&str> = Format::ALL.iter().map(|f| f.label()).collect();
@@ -725,6 +727,76 @@ pub(super) mod tests {
         let ui = dialog_ui(&win);
         pump(Duration::from_millis(200));
         (dir, win, ui, chapter)
+    }
+
+    #[test]
+    fn save_and_backup_failures() {
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
+            return;
+        }
+        // The child owns its GTK thread and all three XDG directories.
+        if std::env::var_os("OMAQUILL_BACKUP_TEST_CHILD").is_none() {
+            let path =
+                std::env::temp_dir().join(format!("omaquill-backup-ui-{}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            let dir = Scratch(path);
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ui::dialogs::tests::save_and_backup_failures",
+                    "--nocapture",
+                ])
+                .env("OMAQUILL_BACKUP_TEST_CHILD", "1")
+                .env("XDG_DATA_HOME", &dir.0)
+                .env("XDG_CONFIG_HOME", &dir.0)
+                .env("XDG_STATE_HOME", &dir.0)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        adw::init().unwrap();
+        let backups = omaquill::state::backup_dir();
+        std::fs::create_dir_all(backups.parent().unwrap()).unwrap();
+        std::fs::File::create_new(&backups).unwrap();
+        let (dir, win, ui, chapter) = compile_window("SaveError", "original");
+        win.join_backup_reader();
+        ui.dialog.close();
+        pump_until(|| win.window.visible_dialog().is_none());
+        pump_until(|| win.last_toast.borrow().contains("Automatic backup failed"));
+        std::fs::remove_file(&backups).unwrap();
+        win.show_item(&chapter);
+        let content = dir
+            .0
+            .join("Novel.scriv/Files/Data")
+            .join(&chapter)
+            .join("content.rtf");
+        std::fs::remove_file(&content).unwrap();
+        std::fs::create_dir(&content).unwrap();
+        win.editor.buffer.set_text("pending");
+        win.backup_now();
+        assert!(!backups.exists(), "backed up after a failed save");
+        assert!(win.last_toast.borrow().starts_with("Couldn't save"));
+        win.show_compile();
+        assert!(
+            win.window.visible_dialog().is_none(),
+            "opened Compile after a failed save"
+        );
+        assert!(win.dirty_text.get());
+        std::fs::remove_dir(&content).unwrap();
+        assert!(win.save_now());
+        win.with_project(|p| p.trash(&chapter).unwrap());
+        win.empty_trash();
+        let dialog = win
+            .window
+            .visible_dialog()
+            .unwrap()
+            .downcast::<adw::AlertDialog>()
+            .unwrap();
+        let body = dialog.body();
+        assert_eq!(body, "Everything in the Trash will be deleted for good.");
+        dialog.close();
+        win.window.close();
     }
 
     /// The Compile dialog on show in `win`.

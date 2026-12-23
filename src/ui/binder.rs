@@ -800,9 +800,7 @@ impl Win {
         }
         let dialog = adw::AlertDialog::new(
             Some("Empty the Trash?"),
-            Some(
-                "Everything in the Trash will be deleted for good. Your latest backup still has it.",
-            ),
+            Some("Everything in the Trash will be deleted for good."),
         );
         dialog.add_responses(&[("cancel", "Cancel"), ("empty", "Empty Trash")]);
         dialog.set_response_appearance("empty", adw::ResponseAppearance::Destructive);

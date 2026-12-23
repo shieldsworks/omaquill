@@ -85,7 +85,9 @@ impl Library {
         unsafe {
             let handle = Handle(NonNull::new(libc::dlopen(
                 c"libenchant-2.so.2".as_ptr(),
-                libc::RTLD_NOW,
+                // Enchant registers process-wide GTypes. Reloading its code
+                // resets their IDs while GLib still holds the registrations.
+                libc::RTLD_NOW | libc::RTLD_NODELETE,
             ))?);
             let raw = handle.0.as_ptr();
             let init = libc::dlsym(raw, c"enchant_broker_init".as_ptr());
