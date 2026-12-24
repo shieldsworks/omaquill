@@ -13,6 +13,8 @@ use std::rc::Rc;
 pub struct Board {
     pub cork_page: gtk::ScrolledWindow,
     flow: gtk::FlowBox,
+    cork_heading: gtk::Label,
+    outline_heading: gtk::Label,
     pub outline_page: gtk::ScrolledWindow,
     outline: gtk::ListBox,
     pub media_page: gtk::ScrolledWindow,
@@ -29,6 +31,40 @@ pub struct Board {
     shown: RefCell<Vec<String>>,
 }
 
+fn folder_page(content: &impl IsA<gtk::Widget>, width: i32) -> (gtk::ScrolledWindow, gtk::Label) {
+    let heading = gtk::Label::builder()
+        .css_classes(["omaquill-scene"])
+        .xalign(0.0)
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 20);
+    column.append(&heading);
+    column.append(content);
+    let clamp = adw::Clamp::builder()
+        .maximum_size(width)
+        .child(&column)
+        .margin_top(30)
+        .margin_bottom(24)
+        .margin_start(24)
+        .margin_end(24)
+        .valign(gtk::Align::Start)
+        .build();
+    let page = gtk::ScrolledWindow::builder()
+        .child(&clamp)
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .build();
+    (page, heading)
+}
+
+fn item_title(item: &Item) -> &str {
+    if item.title.is_empty() {
+        "Untitled"
+    } else {
+        &item.title
+    }
+}
+
 impl Board {
     pub fn new() -> Board {
         let flow = gtk::FlowBox::builder()
@@ -37,34 +73,17 @@ impl Board {
             .homogeneous(true)
             .min_children_per_line(1)
             .max_children_per_line(8)
-            .row_spacing(18)
-            .column_spacing(18)
-            .margin_top(24)
-            .margin_bottom(24)
-            .margin_start(24)
-            .margin_end(24)
+            .row_spacing(16)
+            .column_spacing(16)
+            .css_classes(["omaquill-cork"])
             .valign(gtk::Align::Start)
             .build();
-        let cork_page = gtk::ScrolledWindow::builder()
-            .child(&flow)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .build();
+        let (cork_page, cork_heading) = folder_page(&flow, 1280);
         let outline = gtk::ListBox::builder()
             .css_classes(["boxed-list"])
             .selection_mode(gtk::SelectionMode::Single)
             .build();
-        let clamp = adw::Clamp::builder()
-            .maximum_size(1100)
-            .child(&outline)
-            .margin_top(24)
-            .margin_bottom(24)
-            .margin_start(12)
-            .margin_end(12)
-            .build();
-        let outline_page = gtk::ScrolledWindow::builder()
-            .child(&clamp)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .build();
+        let (outline_page, outline_heading) = folder_page(&outline, 1100);
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Contain)
             .can_shrink(true)
@@ -87,6 +106,8 @@ impl Board {
             .build();
         Board {
             cork_page,
+            cork_heading,
+            outline_heading,
             flow,
             outline_page,
             outline,
@@ -513,11 +534,22 @@ impl Win {
 
     pub(super) fn show_corkboard(self: &Rc<Self>, folder: &Item) {
         let b = &self.board;
+        b.cork_heading.set_text(item_title(folder));
         clear(&b.flow, |c| b.flow.remove(c));
         let mut shown = Vec::new();
         let mut bodies = HashMap::new();
+        let statuses = self
+            .project
+            .borrow()
+            .as_ref()
+            .map(|p| p.statuses())
+            .unwrap_or_default();
         for child in &folder.children {
-            b.flow.append(&self.card(child, &mut bodies));
+            let status = statuses
+                .iter()
+                .find(|s| s.id >= 0 && Some(s.id) == child.status);
+            b.flow
+                .append(&self.card(child, &mut bodies, status.map(|s| s.name.as_str())));
             shown.push(child.uuid.clone());
         }
         *b.shown.borrow_mut() = shown;
@@ -531,18 +563,21 @@ impl Win {
         self.stack.set_visible_child_name("corkboard");
     }
 
-    fn card(&self, item: &Item, bodies: &mut HashMap<String, String>) -> gtk::Widget {
+    fn card(
+        &self,
+        item: &Item,
+        bodies: &mut HashMap<String, String>,
+        status: Option<&str>,
+    ) -> gtk::Widget {
         let (text, is_synopsis) = card_text(self, item, bodies);
         let stripe = gtk::Box::builder().css_classes(["omaquill-stripe"]).build();
         if let Some(l) = item.label.filter(|&l| l >= 0) {
             stripe.add_css_class(&format!("omaquill-label-{l}"));
         }
         let title = gtk::Label::builder()
-            .label(if item.title.is_empty() {
-                "Untitled"
-            } else {
-                &item.title
-            })
+            .label(item_title(item))
+            .single_line_mode(true)
+            .hexpand(true)
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .max_width_chars(18)
@@ -554,7 +589,7 @@ impl Win {
             .yalign(0.0)
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .lines(6)
+            .lines(5)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             // Without a width cap a wrapping label asks for its whole text
             // on one line, and the board fits one card per row.
@@ -567,11 +602,12 @@ impl Win {
         }
         let inner = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .margin_top(8)
-            .margin_bottom(12)
-            .margin_start(12)
-            .margin_end(12)
+            .spacing(10)
+            .vexpand(true)
+            .margin_top(14)
+            .margin_bottom(14)
+            .margin_start(16)
+            .margin_end(16)
             .build();
         let head = gtk::Box::builder().spacing(6).build();
         if item.kind.is_folder() {
@@ -580,20 +616,47 @@ impl Win {
         head.append(&title);
         inner.append(&head);
         inner.append(&body);
+        let show_count = item.kind.has_text() || !item.children.is_empty();
+        if show_count || status.is_some_and(|s| !s.is_empty()) {
+            let footer = gtk::Box::builder()
+                .spacing(8)
+                .css_classes(["omaquill-card-meta"])
+                .build();
+            let stage = gtk::Label::builder()
+                .label(status.unwrap_or_default())
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .single_line_mode(true)
+                .max_width_chars(12)
+                .xalign(0.0)
+                .hexpand(true)
+                .build();
+            footer.append(&stage);
+            if show_count {
+                let words = folder_words(item, &self.counts.borrow());
+                let text = if words == 1 {
+                    "1 word".into()
+                } else {
+                    format!("{} words", group(words))
+                };
+                footer.append(&gtk::Label::new(Some(&text)));
+            }
+            inner.append(&footer);
+        }
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .css_classes(["card", "omaquill-card"])
             .width_request(220)
-            .height_request(160)
+            .height_request(190)
             .build();
         card.append(&stripe);
         card.append(&inner);
-        card.set_tooltip_text(Some("Double-click to open"));
+        card.set_tooltip_text(Some(&format!("{}\nDouble-click to open", item_title(item))));
         card.upcast()
     }
 
     pub(super) fn show_outliner(self: &Rc<Self>, folder: &Item) {
         let b = &self.board;
+        b.outline_heading.set_text(item_title(folder));
         clear(&b.outline, |c| b.outline.remove(c));
         let (labels, statuses) = match self.project.borrow().as_ref() {
             Some(p) => (p.labels(), p.statuses()),
@@ -607,28 +670,42 @@ impl Win {
         };
         let row = |cells: [String; 5], depth: usize, header: bool| {
             let grid = gtk::Grid::builder()
-                .column_spacing(12)
+                .column_homogeneous(true)
+                .column_spacing(4)
                 .margin_top(8)
                 .margin_bottom(8)
-                .margin_start(12 + depth as i32 * 18)
+                .margin_start(12)
                 .margin_end(12)
                 .build();
-            let widths = [220, 360, 90, 110, 70];
-            for (i, text) in cells.iter().enumerate() {
+            // Every row shares the same column proportions. Nesting only
+            // indents the title, so counts remain aligned at every depth.
+            let mut column = 0;
+            for (i, (text, span)) in cells.iter().zip([4, 5, 2, 2, 2]).enumerate() {
                 let l = gtk::Label::builder()
                     .label(text)
                     .xalign(if i == 4 { 1.0 } else { 0.0 })
                     .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .width_request(widths[i] - if i == 0 { depth as i32 * 18 } else { 0 })
-                    .hexpand(i == 1)
+                    .single_line_mode(true)
+                    .tooltip_text(text)
+                    .margin_start(if i == 0 {
+                        i32::try_from(depth.min(6)).expect("at most six levels") * 12
+                    } else {
+                        0
+                    })
+                    .hexpand(true)
                     .build();
                 if header {
                     l.add_css_class("omaquill-outline-head");
                     l.add_css_class("dim-label");
-                } else if i == 1 {
+                } else if i == 0 {
+                    l.add_css_class("heading");
+                } else if i == 4 {
+                    l.add_css_class("numeric");
+                } else {
                     l.add_css_class("dim-label");
                 }
-                grid.attach(&l, i as i32, 0, 1, 1);
+                grid.attach(&l, column, 0, span, 1);
+                column += span;
             }
             let r = gtk::ListBoxRow::builder().child(&grid).build();
             r.set_activatable(!header);
@@ -659,11 +736,7 @@ impl Win {
                 .to_string();
             b.outline.append(&row(
                 [
-                    if item.title.is_empty() {
-                        "Untitled".into()
-                    } else {
-                        item.title.clone()
-                    },
+                    item_title(item).to_owned(),
                     synopsis,
                     name(&labels, item.label),
                     name(&statuses, item.status),
@@ -699,6 +772,53 @@ impl Win {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    pub fn check_folder_views(win: &Rc<Win>, chapter: &str) {
+        use super::super::FolderView;
+        use omaquill::project::Kind;
+
+        let mut media = text_item("media", vec![]);
+        media.kind = Kind::Image;
+        let media_card = win.card(&media, &mut HashMap::new(), None);
+        let content = media_card.last_child().unwrap();
+        assert!(
+            !content
+                .last_child()
+                .unwrap()
+                .has_css_class("omaquill-card-meta")
+        );
+        let (draft, status) = win
+            .with_project(|p| {
+                let draft = p.root_folder(Kind::Draft).unwrap();
+                let status = p.statuses().into_iter().find(|t| t.id >= 0).unwrap();
+                p.set_status(chapter, Some(status.id)).unwrap();
+                p.save().unwrap();
+                (draft, status.name)
+            })
+            .unwrap();
+        win.select(&draft.uuid);
+        let board = &win.board;
+        assert_eq!(board.cork_heading.text(), draft.title);
+        let index = board
+            .shown
+            .borrow()
+            .iter()
+            .position(|id| id == chapter)
+            .unwrap();
+        let index = i32::try_from(index).unwrap();
+        let card = board.flow.child_at_index(index).unwrap().child().unwrap();
+        let footer = card.last_child().unwrap().last_child().unwrap();
+        let label = |widget: gtk::Widget| widget.downcast::<gtk::Label>().unwrap().text();
+        assert_eq!(label(footer.first_child().unwrap()), status);
+        assert_eq!(label(footer.last_child().unwrap()), "2 words");
+        win.set_folder_view(FolderView::Outliner);
+        assert_eq!(board.outline_heading.text(), draft.title);
+        let row = board.outline.row_at_index(index + 1).unwrap();
+        let grid = row.child().unwrap().downcast::<gtk::Grid>().unwrap();
+        assert_eq!(label(grid.child_at(13, 0).unwrap()), "2");
+        board.outline.emit_by_name::<()>("row-activated", &[&row]);
+        assert_eq!(win.editor_uuid.borrow().as_deref(), Some(chapter));
+    }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {

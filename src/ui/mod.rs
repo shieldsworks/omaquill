@@ -68,6 +68,7 @@ pub struct Win {
     settings_retry: RefCell<Option<glib::SourceId>>,
     folder_view: Cell<FolderView>,
     composing: Cell<bool>,
+    prior_sidebars: Cell<(bool, bool)>,
     /// Words in each text item, for the manuscript total.
     counts: RefCell<HashMap<String, usize>>,
     /// Lowercased text of each item, for project search.
@@ -86,9 +87,13 @@ pub struct Win {
     notes: Rc<Editor>,
     spell: Rc<spell::Session>,
     format_bar: gtk::Box,
+    scene_title: gtk::Label,
+    zoom_reset: gtk::Button,
+    goal: gtk::ProgressBar,
     bold: gtk::ToggleButton,
     italic: gtk::ToggleButton,
     underline: gtk::ToggleButton,
+    strike: gtk::ToggleButton,
     align: gtk::DropDown,
     updating_format: Cell<bool>,
     view_buttons: gtk::Box,
@@ -96,6 +101,8 @@ pub struct Win {
     view_cork: gtk::ToggleButton,
     view_outline: gtk::ToggleButton,
     doc_words: gtk::Label,
+    selection_words: gtk::Label,
+    selection_timer: RefCell<Option<glib::SourceId>>,
     total_words: gtk::Label,
     save_state: gtk::Label,
     welcome_recent: gtk::ListBox,
@@ -233,6 +240,7 @@ fn set_accels(app: &adw::Application) {
         ("win.bold", &["<Ctrl>b"]),
         ("win.italic", &["<Ctrl>i"]),
         ("win.underline", &["<Ctrl>u"]),
+        ("win.strike", &["<Ctrl><Shift>x"]),
         ("win.find", &["<Ctrl>f"]),
         ("win.replace", &["<Ctrl>h"]),
         ("win.project-search", &["<Ctrl><Shift>f"]),
@@ -295,17 +303,47 @@ textview.omaquill-page { font-family: serif; font-size: 16px; }
 textview.omaquill-page, textview.omaquill-page text { background: transparent; }
 .omaquill-compose textview.omaquill-page { font-size: 17px; }
 textview.omaquill-notes { font-size: 14px; }
-.omaquill-binder row { padding: 2px 4px; }
+.omaquill-binder row { padding: 1px 6px; }
+.omaquill-binder row:selected { background-color: alpha(@accent_bg_color, 0.19); color: @sidebar_fg_color; }
+.omaquill-binder row:selected image { color: @accent_color; }
+.omaquill-binder row:not(:selected) image { opacity: 0.72; }
+.omaquill-binder row .heading { font-weight: 650; }
+.omaquill-section { font-size: 0.82em; font-weight: bold; letter-spacing: 1.2px; opacity: 0.74; }
+.omaquill-scene { font-family: serif; font-size: 1.9rem; font-weight: bold; padding-bottom: 12px;
+    border-bottom: 1px solid alpha(@window_fg_color, 0.13); }
+.omaquill-panel { background: alpha(@view_fg_color, 0.035); border-radius: 10px; }
+.omaquill-panel textview, .omaquill-panel textview text { background: transparent; }
+.omaquill-panel:focus-within { outline: 2px solid alpha(@accent_bg_color, 0.7); outline-offset: -2px; }
 .omaquill-binder .drop-before { box-shadow: inset 0 2px @accent_bg_color; }
 .omaquill-binder .drop-after { box-shadow: inset 0 -2px @accent_bg_color; }
 .omaquill-binder .drop-into { background: alpha(@accent_bg_color, 0.25); border-radius: 6px; }
 .omaquill-dot { min-width: 8px; min-height: 8px; border-radius: 4px; }
-.omaquill-card { padding: 0; min-height: 150px; }
+.omaquill-cork flowboxchild { padding: 0; border-radius: 12px; background: transparent; color: inherit; }
+.omaquill-cork flowboxchild:selected .omaquill-card { outline: 2px solid @accent_bg_color; outline-offset: -2px; }
+.omaquill-cork flowboxchild:hover .omaquill-card { box-shadow: 0 3px 9px alpha(black, 0.16); }
+.omaquill-card { padding: 0; }
+.omaquill-card-meta { font-size: 0.85em; font-feature-settings: "tnum"; opacity: 0.8;
+    padding-top: 10px; border-top: 1px solid alpha(@card_fg_color, 0.12); }
+.omaquill-welcome .title { font-family: serif; font-size: 2.5rem; }
+.omaquill-welcome list .title { font-family: sans-serif; font-size: 1rem; }
+.omaquill-compose textview.omaquill-page { caret-color: @accent_color; }
 .omaquill-card .omaquill-stripe { min-height: 5px; border-radius: 12px 12px 0 0; }
-.omaquill-card .title { font-weight: bold; }
-.omaquill-card.selected { outline: 2px solid @accent_bg_color; outline-offset: -2px; }
-.omaquill-status { padding: 4px 12px; font-size: 0.9em; }
-.omaquill-format { padding: 4px 8px; }
+.omaquill-card .title { font-family: serif; font-size: 1.25rem; font-weight: bold; }
+.omaquill-status { padding: 8px 18px; font-size: 0.88em; font-feature-settings: "tnum";
+    border-top: 1px solid alpha(@window_fg_color, 0.09); }
+.omaquill-format {
+    padding: 3px 6px;
+    margin: 8px 0 2px;
+    border-radius: 12px;
+    background: alpha(@window_fg_color, 0.04);
+    border: 1px solid alpha(@window_fg_color, 0.08);
+}
+.omaquill-format separator { margin: 7px 4px; }
+.omaquill-format button:checked { background: alpha(@accent_bg_color, 0.2); }
+.omaquill-zoom { font-size: 0.9em; font-feature-settings: "tnum"; }
+.omaquill-goal trough, .omaquill-goal progress { min-height: 5px; }
+.omaquill-goal trough { min-width: 80px; }
+.omaquill-goal.complete progress { background: @success_color; }
 .omaquill-outline-head { font-weight: bold; font-size: 0.9em; }
 "#,
     );
@@ -401,11 +439,12 @@ impl Win {
             .active(true)
             .build();
         header.pack_end(&inspector_toggle);
-        header.pack_end(&icon_button(
+        let compose_button = icon_button(
             "view-fullscreen-symbolic",
             "Composition Mode (F11)",
             "win.compose",
-        ));
+        );
+        header.pack_end(&compose_button);
         let view_text = toggle("text-x-generic-symbolic", "Text (Ctrl+1)");
         let view_cork = toggle("view-grid-symbolic", "Corkboard (Ctrl+2)");
         let view_outline = toggle("view-list-symbolic", "Outliner (Ctrl+3)");
@@ -418,23 +457,73 @@ impl Win {
         header.pack_end(&view_buttons);
 
         // Editor page with its format bar.
-        let editor = Editor::new(true);
+        let scene_title = gtk::Label::builder()
+            .css_classes(["omaquill-scene"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .single_line_mode(true)
+            .margin_top(32)
+            .margin_start(24)
+            .margin_end(24)
+            .xalign(0.0)
+            .build();
+        title
+            .bind_property("subtitle", &scene_title, "label")
+            .transform_to(|_, name: String| {
+                Some(if name.is_empty() {
+                    "Untitled".into()
+                } else {
+                    name
+                })
+            })
+            .sync_create()
+            .build();
+        scene_title
+            .bind_property("label", &scene_title, "tooltip-text")
+            .sync_create()
+            .build();
+        let editor = Editor::with_heading(&scene_title);
+        editor.clamp.set_maximum_size(settings.editor_width);
         let bold = toggle("format-text-bold-symbolic", "Bold (Ctrl+B)");
         let italic = toggle("format-text-italic-symbolic", "Italic (Ctrl+I)");
         let underline = toggle("format-text-underline-symbolic", "Underline (Ctrl+U)");
+        let strike = toggle(
+            "format-text-strikethrough-symbolic",
+            "Strikethrough (Ctrl+Shift+X)",
+        );
         let align = gtk::DropDown::from_strings(&["Left", "Center", "Right", "Justified"]);
         align.set_tooltip_text(Some("Alignment"));
         align.add_css_class("flat");
         let format_bar = gtk::Box::builder()
-            .spacing(4)
+            .spacing(2)
             .css_classes(["toolbar", "omaquill-format"])
             .halign(gtk::Align::Center)
             .build();
         format_bar.append(&bold);
         format_bar.append(&italic);
         format_bar.append(&underline);
+        format_bar.append(&strike);
         format_bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
         format_bar.append(&align);
+        let zoom_controls = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        format_bar.append(&zoom_controls);
+        zoom_controls.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        let zoom_reset = gtk::Button::builder()
+            .css_classes(["flat", "omaquill-zoom"])
+            .label(format!("{:.0}%", settings.zoom * 100.0))
+            .tooltip_text("Reset zoom (Ctrl+0)")
+            .action_name("win.zoom-reset")
+            .build();
+        zoom_controls.append(&icon_button(
+            "list-remove-symbolic",
+            "Zoom out (Ctrl+−)",
+            "win.zoom-out",
+        ));
+        zoom_controls.append(&zoom_reset);
+        zoom_controls.append(&icon_button(
+            "list-add-symbolic",
+            "Zoom in (Ctrl++)",
+            "win.zoom-in",
+        ));
         let banner = adw::Banner::new("");
         let editor_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         editor_page.append(&format_bar);
@@ -470,14 +559,37 @@ impl Win {
             buttons.append(&new);
             let col = gtk::Box::new(gtk::Orientation::Vertical, 24);
             col.append(&buttons);
-            col.append(&welcome_recent);
+            let recent_heading = gtk::Label::builder()
+                .label("RECENT PROJECTS")
+                .css_classes(["omaquill-section"])
+                .xalign(0.0)
+                .margin_start(4)
+                .margin_top(12)
+                .build();
+            welcome_recent
+                .bind_property("visible", &recent_heading, "visible")
+                .sync_create()
+                .build();
+            let recent_group = gtk::Box::new(gtk::Orientation::Vertical, 10);
+            recent_group.append(&recent_heading);
+            recent_group.append(&welcome_recent);
+            col.append(&recent_group);
             let clamp = adw::Clamp::builder().maximum_size(520).child(&col).build();
-            adw::StatusPage::builder()
-                .icon_name("document-edit-symbolic")
+            let page = adw::StatusPage::builder()
+                .css_classes(["omaquill-welcome"])
                 .title("omaquill")
-                .description("Open a Scrivener project (.scriv) or start a new one.")
+                .description("Start a new book or open a Scrivener project.")
                 .child(&clamp)
-                .build()
+                .build();
+            let icon = glib::Bytes::from_static(include_bytes!(
+                "../../data/io.github.shieldsworks.Omaquill.svg"
+            ));
+            if let Ok(texture) = gtk::gdk::Texture::from_bytes(&icon) {
+                page.set_paintable(Some(&texture));
+            } else {
+                page.set_icon_name(Some("document-edit-symbolic"));
+            }
+            page
         };
 
         let stack = gtk::Stack::builder()
@@ -531,14 +643,49 @@ impl Win {
             .css_classes(["omaquill-status"])
             .spacing(12)
             .build();
+        let selection = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .visible(false)
+            .build();
+        selection
+            .bind_property("visible", &doc_words, "visible")
+            .invert_boolean()
+            .sync_create()
+            .build();
+        status.append(&selection);
         status.append(&doc_words);
         status.append(&save_state);
         status.append(&total_words);
+        let goal = gtk::ProgressBar::builder()
+            .css_classes(["omaquill-goal"])
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .tooltip_text("Daily writing target")
+            .build();
+        status.append(&goal);
+        for label in [&doc_words, &total_words] {
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        }
 
         let toolbar_view = adw::ToolbarView::new();
         toolbar_view.add_top_bar(&header);
         toolbar_view.set_content(Some(&outer));
         toolbar_view.add_bottom_bar(&status);
+        for control in [
+            binder_toggle.upcast::<gtk::Widget>(),
+            new_button.upcast(),
+            inspector_toggle.upcast(),
+            compose_button.upcast(),
+            status.upcast(),
+        ] {
+            stack
+                .bind_property("visible-child-name", &control, "visible")
+                .transform_to(|_, page: Option<String>| Some(page.as_deref() != Some("welcome")))
+                .sync_create()
+                .build();
+        }
         window.set_content(Some(&toolbar_view));
 
         // Narrow windows: sidebars overlay the text instead of squeezing it.
@@ -557,6 +704,16 @@ impl Win {
         bp.add_setter(&inner, "collapsed", Some(&true.to_value()));
         bp.add_setter(&outer, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(bp);
+
+        let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            480.0,
+            adw::LengthUnit::Sp,
+        ));
+        compact.add_setter(&inner, "collapsed", Some(&true.to_value()));
+        compact.add_setter(&outer, "collapsed", Some(&true.to_value()));
+        compact.add_setter(&zoom_controls, "visible", Some(&false.to_value()));
+        window.add_breakpoint(compact);
 
         let spell = spell::Session::new(&editor, &settings);
 
@@ -585,6 +742,7 @@ impl Win {
             settings_retry: RefCell::new(None),
             folder_view: Cell::new(FolderView::Corkboard),
             composing: Cell::new(false),
+            prior_sidebars: Cell::new((false, false)),
             counts: RefCell::new(HashMap::new()),
             search_text: RefCell::new(HashMap::new()),
             today: RefCell::new(None),
@@ -600,9 +758,13 @@ impl Win {
             notes,
             spell,
             format_bar,
+            scene_title,
+            zoom_reset,
+            goal,
             bold,
             italic,
             underline,
+            strike,
             align,
             updating_format: Cell::new(false),
             view_buttons,
@@ -610,6 +772,8 @@ impl Win {
             view_cork,
             view_outline,
             doc_words,
+            selection_words: selection,
+            selection_timer: RefCell::new(None),
             total_words,
             save_state,
             welcome_recent,
@@ -631,6 +795,7 @@ impl Win {
                 w.focus_content_soon();
             }
         });
+        win.watch_selection();
         win.show_welcome();
         WINDOWS.with(|w| w.borrow_mut().push(win.clone()));
         win
@@ -677,6 +842,7 @@ impl Win {
                 w.bold.set_active(f.bold);
                 w.italic.set_active(f.italic);
                 w.underline.set_active(f.underline);
+                w.strike.set_active(f.strike);
                 w.align.set_selected(match f.align {
                     rtf::Align::Center => 1,
                     rtf::Align::Right => 2,
@@ -690,6 +856,7 @@ impl Win {
             (&self.bold, "c:b"),
             (&self.italic, "c:i"),
             (&self.underline, "c:u"),
+            (&self.strike, "c:s"),
         ] {
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
@@ -806,6 +973,7 @@ impl Win {
         simple("bold", |w| w.format("c:b"));
         simple("italic", |w| w.format("c:i"));
         simple("underline", |w| w.format("c:u"));
+        simple("strike", |w| w.format("c:s"));
         simple("find", |w| {
             if w.stack.visible_child_name().as_deref() == Some("editor") {
                 w.editor.show_find();
@@ -982,6 +1150,7 @@ impl Win {
                 .subtitle(glib::markup_escape_text(&path.display().to_string()))
                 .activatable(true)
                 .build();
+            row.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             let path = path.clone();
             let window = self.window.downgrade();
@@ -1413,6 +1582,7 @@ impl Win {
     // ------------------------------------------------------------ saving
 
     fn schedule_save(self: &Rc<Self>) {
+        self.save_state.remove_css_class("error");
         self.save_state.set_text("Edited");
         if let Some(id) = self.save_source.borrow_mut().take() {
             id.remove();
@@ -1436,6 +1606,7 @@ impl Win {
         match self.try_save() {
             Ok(()) => true,
             Err(e) => {
+                self.save_state.add_css_class("error");
                 self.save_state.set_text("Not saved");
                 self.toast(&format!("Couldn't save: {e}"));
                 false
@@ -1514,6 +1685,7 @@ impl Win {
             }
         }
         if was_dirty {
+            self.save_state.remove_css_class("error");
             self.save_state.set_text("Saved");
         }
         drop(guard);
@@ -1598,12 +1770,56 @@ impl Win {
 
     // ------------------------------------------------------------ counts
 
+    fn watch_selection(self: &Rc<Self>) {
+        // Wait until dragging pauses before copying a potentially large range.
+        let weak = Rc::downgrade(self);
+        let update = Rc::new(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if let Some(id) = win.selection_timer.borrow_mut().take() {
+                id.remove();
+            }
+            if !win.editor.buffer.has_selection()
+                || win.editor.is_too_formatted()
+                || win.stack.visible_child_name().as_deref() != Some("editor")
+            {
+                win.selection_words.set_visible(false);
+                return;
+            }
+            let weak = weak.clone();
+            let id =
+                glib::timeout_add_local_once(std::time::Duration::from_millis(90), move || {
+                    let Some(win) = weak.upgrade() else { return };
+                    win.selection_timer.borrow_mut().take();
+                    let buffer = &win.editor.buffer;
+                    if let Some((a, b)) = buffer.selection_bounds() {
+                        let text = buffer.text(&a, &b, false);
+                        let counts = count_text(rtf::word_count(&text), text.chars().count());
+                        win.selection_words
+                            .set_text(&format!("Selected  ·  {counts}"));
+                        win.selection_words.set_visible(true);
+                    }
+                });
+            *win.selection_timer.borrow_mut() = Some(id);
+        });
+        let marks = update.clone();
+        self.editor.buffer.connect_mark_set(move |_, _, mark| {
+            if matches!(mark.name().as_deref(), Some("insert" | "selection_bound")) {
+                marks();
+            }
+        });
+        let changed = update.clone();
+        self.editor
+            .buffer
+            .connect_has_selection_notify(move |_| changed());
+        self.stack
+            .connect_visible_child_name_notify(move |_| update());
+    }
+
     fn update_doc_words(&self) {
         let page = self.stack.visible_child_name();
         let text = if page.as_deref() == Some("editor") {
-            let n = self.editor.word_count();
-            let chars = self.editor.plain_text().chars().count();
-            format!("{} words · {} characters", group(n), group(chars))
+            let (n, chars) = self.editor.counts();
+            count_text(n, chars)
         } else {
             String::new()
         };
@@ -1631,6 +1847,16 @@ impl Win {
             t.target = target;
             t.save();
             let words = t.words();
+            self.goal.set_visible(target > 0);
+            if target > 0 {
+                let fraction = (words as f64 / f64::from(target)).clamp(0.0, 1.0);
+                self.goal.set_fraction(fraction);
+                if fraction >= 1.0 {
+                    self.goal.add_css_class("complete");
+                } else {
+                    self.goal.remove_css_class("complete");
+                }
+            }
             let sign = if words >= 0 { "+" } else { "−" };
             text.push_str(&format!(
                 " · Today {sign}{}",
@@ -1656,7 +1882,9 @@ impl Win {
         }
         self.persist_settings();
         self.apply_look();
-        self.toast(&format!("Zoom {:.0}%", self.settings.borrow().zoom * 100.0));
+        if !self.zoom_reset.is_mapped() {
+            self.toast(&format!("Zoom {:.0}%", self.settings.borrow().zoom * 100.0));
+        }
     }
 
     /// Writes settings. A busy lock returns at once and a later callback
@@ -1714,6 +1942,8 @@ impl Win {
 
     pub fn apply_look(&self) {
         apply_look(&self.settings.borrow(), Some(&self.window));
+        self.zoom_reset
+            .set_label(&format!("{:.0}%", self.settings.borrow().zoom * 100.0));
         rich::restyle(&self.editor.buffer);
         rich::restyle(&self.notes.buffer);
     }
@@ -1745,23 +1975,41 @@ impl Win {
         preview.skip_held(&refs);
     }
 
+    fn apply_width(&self) {
+        let width = self.settings.borrow().editor_width;
+        self.editor.clamp.set_maximum_size(if self.composing.get() {
+            width - 60
+        } else {
+            width
+        });
+    }
+
     fn set_composing(&self, on: bool) {
-        self.composing.set(on);
+        if self.composing.replace(on) == on {
+            return;
+        }
+        if on {
+            self.prior_sidebars
+                .set((self.outer.shows_sidebar(), self.inner.shows_sidebar()));
+        }
+        self.scene_title.set_visible(!on);
+        self.editor.view.set_top_margin(if on { 80 } else { 20 });
         self.toolbar_view.set_reveal_top_bars(!on);
         self.toolbar_view.set_reveal_bottom_bars(!on);
-        self.outer.set_show_sidebar(!on);
-        self.inner.set_show_sidebar(!on);
+        let (binder, inspector) = self.prior_sidebars.get();
+        self.outer.set_show_sidebar(!on && binder);
+        self.inner.set_show_sidebar(!on && inspector);
         self.format_bar.set_visible(self.format_bar_visible());
         if on {
             self.window.add_css_class("omaquill-compose");
             self.window.fullscreen();
-            self.editor.clamp.set_maximum_size(700);
+
             self.editor.view.grab_focus();
         } else {
             self.window.remove_css_class("omaquill-compose");
             self.window.unfullscreen();
-            self.editor.clamp.set_maximum_size(760);
         }
+        self.apply_width();
         self.spell.set_composing(on);
     }
 }
@@ -1782,6 +2030,16 @@ fn apply_look(settings: &Settings, widget: Option<&adw::ApplicationWindow>) {
         font_override: settings.editor_font.clone(),
         substitutes: omaquill::fonts::find_substitutes(&installed),
     });
+}
+
+fn count_text(words: usize, chars: usize) -> String {
+    let word = if words == 1 { "word" } else { "words" };
+    let character = if chars == 1 {
+        "character"
+    } else {
+        "characters"
+    };
+    format!("{} {word} · {} {character}", group(words), group(chars))
 }
 
 /// 12345 → "12,345".
@@ -2437,6 +2695,7 @@ fn gtk_checks() {
     spell::tests::one_paragraph_is_one_spelling_line();
     id_less_text_is_read_only();
     a_hostile_paragraph_opens_read_only_and_a_switch_keeps_the_file();
+    dialogs::tests::writing_workspace();
     dialogs::tests::a_compile_leaves_the_main_loop_running();
     board::tests::an_open_copy_leaves_the_main_loop_running();
     board::tests::repeated_opens_keep_one_copy_per_item();
@@ -2445,6 +2704,7 @@ fn gtk_checks() {
     dialogs::tests::an_edit_during_a_compile_stays_out_of_it();
     dialogs::tests::a_failed_or_panicking_compile_is_reported();
     rich::tests::buffer_round_trip();
+    editor::tests::paragraph_start_reports_the_style_typing_will_use();
     editor::tests::typing_carries_formatting();
     editor::tests::replace_all_is_one_undo_and_keeps_the_run_style();
     editor::tests::replace_all_refuses_a_loaded_image();

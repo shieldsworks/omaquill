@@ -24,10 +24,10 @@ pub struct Inspector {
 
 fn heading(text: &str) -> gtk::Label {
     gtk::Label::builder()
-        .label(text)
+        .label(text.to_uppercase())
         .xalign(0.0)
-        .css_classes(["heading"])
-        .margin_top(12)
+        .css_classes(["omaquill-section"])
+        .margin_start(3)
         .build()
 }
 
@@ -50,32 +50,36 @@ impl Inspector {
 
         let synopsis = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
-            .top_margin(8)
-            .bottom_margin(8)
-            .left_margin(8)
-            .right_margin(8)
+            .top_margin(12)
+            .bottom_margin(12)
+            .left_margin(12)
+            .right_margin(12)
             .height_request(110)
             .build();
         let synopsis_frame = gtk::Frame::builder().child(&synopsis).build();
-        synopsis_frame.add_css_class("view");
+        synopsis_frame.add_css_class("omaquill-panel");
 
         notes.root.set_height_request(240);
         let notes_frame = gtk::Frame::builder()
+            .css_classes(["omaquill-panel"])
             .child(&notes.root)
             .vexpand(true)
             .build();
 
         let col = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(6)
-            .margin_top(12)
+            .spacing(9)
+            .margin_top(18)
             .margin_bottom(12)
-            .margin_start(12)
-            .margin_end(12)
+            .margin_start(16)
+            .margin_end(16)
             .build();
+        col.append(&heading("Document"));
         col.append(&group);
+        group.set_margin_bottom(12);
         col.append(&heading("Synopsis"));
         col.append(&synopsis_frame);
+        synopsis_frame.set_margin_bottom(12);
         col.append(&heading("Notes"));
         col.append(&notes_frame);
         let root = gtk::ScrolledWindow::builder()

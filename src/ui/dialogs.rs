@@ -94,6 +94,7 @@ pub fn shortcuts() -> adw::Dialog {
                 ("<Ctrl>b", "Bold"),
                 ("<Ctrl>i", "Italic"),
                 ("<Ctrl>u", "Underline"),
+                ("<Ctrl><Shift>x", "Strikethrough"),
                 ("<Ctrl>f", "Find in document"),
                 ("<Ctrl>h", "Find and replace"),
                 ("<Ctrl>z", "Undo"),
@@ -186,6 +187,11 @@ impl Win {
         zoom.set_subtitle("Percent of the document's own text size");
         zoom.set_value((s.zoom * 100.0).round());
         text.add(&zoom);
+        let width = adw::SpinRow::with_range(520.0, 1040.0, 20.0);
+        width.set_title("Writing Width");
+        width.set_subtitle("Maximum column width on screen, in pixels");
+        width.set_value(f64::from(s.editor_width));
+        text.add(&width);
         let own_fonts = adw::SwitchRow::builder()
             .title("Use the Document's Fonts")
             .subtitle("Off: show everything in one font. The file keeps its fonts either way.")
@@ -353,6 +359,15 @@ impl Win {
         let spell_apply = Rc::new(spell_apply);
         let a = look.clone();
         zoom.connect_value_notify(move |_| a());
+        let weak = Rc::downgrade(self);
+        width.connect_value_notify(move |row| {
+            if let Some(win) = weak.upgrade() {
+                // The spin row is bounded to 520–1040 logical pixels.
+                win.settings.borrow_mut().editor_width = row.value().round() as i32;
+                win.apply_width();
+                win.persist_settings();
+            }
+        });
         let a = look.clone();
         own_fonts.connect_active_notify(move |_| a());
         let a = look.clone();
@@ -733,6 +748,82 @@ pub(super) mod tests {
         (dir, win, ui, chapter)
     }
 
+    pub fn writing_workspace() {
+        let (_dir, win, chapter) = project_window("Workspace", "First light");
+        super::super::board::tests::check_folder_views(&win, &chapter);
+        pump_until(|| win.scene_title.width() > 0);
+        assert_eq!(win.scene_title.text(), "Chapter");
+        let title = "The keeper & the sea ".repeat(20);
+        win.set_title(&chapter, &title);
+        pump(Duration::from_millis(100));
+        assert_eq!(win.scene_title.text(), title);
+        assert!(win.scene_title.layout().is_ellipsized());
+        assert_eq!(win.editor.plain_text(), "First light");
+        assert_eq!(win.editor.counts(), (2, 11));
+        assert!(!win.dirty_text.get());
+        win.outer.set_show_sidebar(false);
+        win.inner.set_show_sidebar(false);
+        win.settings.borrow_mut().editor_width = 1040;
+        win.apply_width();
+        pump_until(|| win.editor.view.width() > 700);
+        let wide = win.scene_title.width();
+        win.settings.borrow_mut().editor_width = 520;
+        win.apply_width();
+        pump(Duration::from_millis(300));
+        assert!(
+            win.editor.view.width() <= 520,
+            "editor stuck at {}",
+            win.editor.view.width()
+        );
+        assert!(win.scene_title.width() < wide);
+        assert!(win.scene_title.width() <= win.editor.view.width() - 48);
+        win.title.set_subtitle("");
+        assert_eq!(win.scene_title.text(), "Untitled");
+        win.title.set_subtitle(&title);
+        win.settings.borrow_mut().editor_width = 860;
+        win.apply_width();
+        assert_eq!(win.editor.clamp.maximum_size(), 860);
+        win.outer.set_show_sidebar(true);
+        win.inner.set_show_sidebar(false);
+        win.set_composing(true);
+        assert!(!win.scene_title.property::<bool>("visible"));
+        assert_eq!(win.editor.clamp.maximum_size(), 800);
+        win.set_composing(false);
+        assert!(win.scene_title.property::<bool>("visible"));
+        assert_eq!(win.editor.clamp.maximum_size(), 860);
+        assert!(win.outer.shows_sidebar());
+        assert!(!win.inner.shows_sidebar());
+        win.settings.borrow_mut().zoom = 1.5;
+        win.apply_look();
+        assert_eq!(win.zoom_reset.label().as_deref(), Some("150%"));
+        win.settings.borrow_mut().daily_target = 2;
+        for (baseline, fraction) in [(3, 0.0), (1, 0.5), (-1, 1.0)] {
+            win.today.borrow_mut().as_mut().unwrap().baseline = baseline;
+            win.update_totals();
+            assert!(win.goal.property::<bool>("visible"));
+            assert_eq!(win.goal.fraction(), fraction);
+            assert_eq!(win.goal.has_css_class("complete"), fraction == 1.0);
+        }
+        win.settings.borrow_mut().daily_target = 0;
+        win.update_totals();
+        assert!(!win.goal.property::<bool>("visible"));
+        let buffer = &win.editor.buffer;
+        buffer.select_range(&buffer.start_iter(), &buffer.iter_at_offset(5));
+        let selected = &win.selection_words;
+        pump_until(|| selected.is_visible());
+        assert_eq!(selected.text(), "Selected  ·  1 word · 5 characters");
+        assert!(!win.dirty_text.get());
+        win.strike.emit_clicked();
+        assert!(win.editor.text().paragraphs[0].runs[0].style.strike);
+        assert!(win.strike.is_active());
+        buffer.place_cursor(&buffer.end_iter());
+        assert!(win.doc_words.is_visible());
+        assert_eq!(win.doc_words.text(), "2 words · 11 characters");
+        assert!(!win.strike.is_active());
+        win.window.close();
+        win.join_backup_reader();
+    }
+
     #[test]
     fn save_and_backup_failures() {
         if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
@@ -777,6 +868,7 @@ pub(super) mod tests {
         std::fs::create_dir(&content).unwrap();
         win.editor.buffer.set_text("pending");
         win.backup_now();
+        assert!(win.save_state.has_css_class("error"));
         assert!(!backups.exists(), "backed up after a failed save");
         assert!(win.last_toast.borrow().starts_with("Couldn't save"));
         win.show_compile();
@@ -787,6 +879,7 @@ pub(super) mod tests {
         assert!(win.dirty_text.get());
         std::fs::remove_dir(&content).unwrap();
         assert!(win.save_now());
+        assert!(!win.save_state.has_css_class("error"));
         win.with_project(|p| p.trash(&chapter).unwrap());
         win.empty_trash();
         let dialog = win

@@ -202,6 +202,8 @@ enum Origin {
 pub struct Settings {
     /// Text size in the editor, 1.0 = the document's own sizes.
     pub zoom: f64,
+    /// Maximum writing column width in logical pixels.
+    pub editor_width: i32,
     /// Show all text in this font instead of the document's fonts.
     pub editor_font: Option<String>,
     /// Words to write per day; 0 = no target.
@@ -225,6 +227,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             zoom: 1.25,
+            editor_width: 760,
             editor_font: None,
             daily_target: 0,
             backups: 10,
@@ -290,6 +293,11 @@ impl Settings {
                 .and_then(|v| v.parse().ok())
                 .filter(|z: &f64| (0.5..=3.0).contains(z))
                 .unwrap_or(d.zoom),
+            editor_width: kv
+                .get("editor_width")
+                .and_then(|s| s.parse().ok())
+                .filter(|w| (520..=1040).contains(w))
+                .unwrap_or(d.editor_width),
             editor_font: kv.get("editor_font").filter(|v| !v.is_empty()).cloned(),
             daily_target: kv
                 .get("daily_target")
@@ -312,6 +320,7 @@ impl Settings {
 
     fn to_kv(&self) -> BTreeMap<String, String> {
         let mut kv = BTreeMap::new();
+        kv.insert("editor_width".into(), self.editor_width.to_string());
         kv.insert("zoom".into(), format!("{:.2}", self.zoom));
         kv.insert(
             "editor_font".into(),
@@ -836,6 +845,16 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn editor_width_round_trips_and_rejects_extremes() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.editor_width, 760);
+        settings.editor_width = 920;
+        assert_eq!(Settings::from_kv(&settings.to_kv()).editor_width, 920);
+        settings.editor_width = i32::MAX;
+        assert_eq!(Settings::from_kv(&settings.to_kv()).editor_width, 760);
     }
 
     #[test]
