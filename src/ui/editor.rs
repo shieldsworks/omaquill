@@ -208,6 +208,14 @@ impl Editor {
     /// `page` is the main editor: centered column, find bar. Otherwise a
     /// compact editor for notes.
     pub fn new(page: bool) -> Rc<Editor> {
+        Self::build(page, None)
+    }
+
+    pub fn with_heading(heading: &gtk::Label) -> Rc<Editor> {
+        Self::build(true, Some(heading))
+    }
+
+    fn build(page: bool, heading: Option<&gtk::Label>) -> Rc<Editor> {
         let buffer = gtk::TextBuffer::new(None);
         let view: gtk::TextView = DocView::with_buffer(&buffer).upcast();
         view.set_wrap_mode(gtk::WrapMode::WordChar);
@@ -215,6 +223,7 @@ impl Editor {
         view.add_css_class("omaquill-text");
         queue_first_paint(&view);
         let clamp = adw::Clamp::builder()
+            .unit(adw::LengthUnit::Px)
             .maximum_size(760)
             .tightening_threshold(600)
             .build();
@@ -237,7 +246,18 @@ impl Editor {
             view.set_bottom_margin(240);
             view.set_left_margin(24);
             view.set_right_margin(24);
-            clamp.set_child(Some(&view));
+            if let Some(heading) = heading {
+                // Both children follow the clamp width. The heading scrolls
+                // with the text but stays out of the document buffer.
+                let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                column.append(heading);
+                view.set_vexpand(true);
+                view.set_top_margin(20);
+                column.append(&view);
+                clamp.set_child(Some(&column));
+            } else {
+                clamp.set_child(Some(&view));
+            }
             scrolled.set_child(Some(&clamp));
             root.append(&search_bar);
         } else {

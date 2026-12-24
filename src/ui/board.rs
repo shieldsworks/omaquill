@@ -616,29 +616,32 @@ impl Win {
         head.append(&title);
         inner.append(&head);
         inner.append(&body);
-        let footer = gtk::Box::builder()
-            .spacing(8)
-            .css_classes(["omaquill-card-meta"])
-            .build();
-        let stage = gtk::Label::builder()
-            .label(status.unwrap_or_default())
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .single_line_mode(true)
-            .max_width_chars(12)
-            .xalign(0.0)
-            .hexpand(true)
-            .build();
-        footer.append(&stage);
-        let words = folder_words(item, &self.counts.borrow());
-        if item.kind.has_text() || !item.children.is_empty() {
-            let text = if words == 1 {
-                "1 word".into()
-            } else {
-                format!("{} words", group(words))
-            };
-            footer.append(&gtk::Label::new(Some(&text)));
+        let show_count = item.kind.has_text() || !item.children.is_empty();
+        if show_count || status.is_some_and(|s| !s.is_empty()) {
+            let footer = gtk::Box::builder()
+                .spacing(8)
+                .css_classes(["omaquill-card-meta"])
+                .build();
+            let stage = gtk::Label::builder()
+                .label(status.unwrap_or_default())
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .single_line_mode(true)
+                .max_width_chars(12)
+                .xalign(0.0)
+                .hexpand(true)
+                .build();
+            footer.append(&stage);
+            if show_count {
+                let words = folder_words(item, &self.counts.borrow());
+                let text = if words == 1 {
+                    "1 word".into()
+                } else {
+                    format!("{} words", group(words))
+                };
+                footer.append(&gtk::Label::new(Some(&text)));
+            }
+            inner.append(&footer);
         }
-        inner.append(&footer);
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .css_classes(["card", "omaquill-card"])
@@ -774,6 +777,16 @@ pub(super) mod tests {
         use super::super::FolderView;
         use omaquill::project::Kind;
 
+        let mut media = text_item("media", vec![]);
+        media.kind = Kind::Image;
+        let media_card = win.card(&media, &mut HashMap::new(), None);
+        let content = media_card.last_child().unwrap();
+        assert!(
+            !content
+                .last_child()
+                .unwrap()
+                .has_css_class("omaquill-card-meta")
+        );
         let (draft, status) = win
             .with_project(|p| {
                 let draft = p.root_folder(Kind::Draft).unwrap();

@@ -457,35 +457,32 @@ impl Win {
         header.pack_end(&view_buttons);
 
         // Editor page with its format bar.
-        let editor = Editor::new(true);
-        editor.clamp.set_maximum_size(settings.editor_width);
-        // A text-window overlay scrolls in buffer coordinates without adding
-        // a title to the document, selection, undo history or word count.
         let scene_title = gtk::Label::builder()
             .css_classes(["omaquill-scene"])
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .single_line_mode(true)
+            .margin_top(32)
+            .margin_start(24)
+            .margin_end(24)
             .xalign(0.0)
             .build();
         title
             .bind_property("subtitle", &scene_title, "label")
+            .transform_to(|_, name: String| {
+                Some(if name.is_empty() {
+                    "Untitled".into()
+                } else {
+                    name
+                })
+            })
             .sync_create()
             .build();
-        title
-            .bind_property("subtitle", &scene_title, "tooltip-text")
+        scene_title
+            .bind_property("label", &scene_title, "tooltip-text")
             .sync_create()
             .build();
-        editor.view.set_top_margin(100);
-        editor.view.add_overlay(&scene_title, 24, -68);
-        if let Some(width) = editor.view.hadjustment() {
-            let heading = scene_title.downgrade();
-            width.connect_changed(move |adjustment| {
-                if let Some(label) = heading.upgrade() {
-                    // The page size is the allocated GTK width in pixels.
-                    label.set_width_request((adjustment.page_size() as i32 - 48).max(1));
-                }
-            });
-        }
+        let editor = Editor::with_heading(&scene_title);
+        editor.clamp.set_maximum_size(settings.editor_width);
         let bold = toggle("format-text-bold-symbolic", "Bold (Ctrl+B)");
         let italic = toggle("format-text-italic-symbolic", "Italic (Ctrl+I)");
         let underline = toggle("format-text-underline-symbolic", "Underline (Ctrl+U)");
@@ -1996,7 +1993,7 @@ impl Win {
                 .set((self.outer.shows_sidebar(), self.inner.shows_sidebar()));
         }
         self.scene_title.set_visible(!on);
-        self.editor.view.set_top_margin(if on { 80 } else { 100 });
+        self.editor.view.set_top_margin(if on { 80 } else { 20 });
         self.toolbar_view.set_reveal_top_bars(!on);
         self.toolbar_view.set_reveal_bottom_bars(!on);
         let (binder, inspector) = self.prior_sidebars.get();

@@ -761,6 +761,25 @@ pub(super) mod tests {
         assert_eq!(win.editor.plain_text(), "First light");
         assert_eq!(win.editor.counts(), (2, 11));
         assert!(!win.dirty_text.get());
+        win.outer.set_show_sidebar(false);
+        win.inner.set_show_sidebar(false);
+        win.settings.borrow_mut().editor_width = 1040;
+        win.apply_width();
+        pump_until(|| win.editor.view.width() > 700);
+        let wide = win.scene_title.width();
+        win.settings.borrow_mut().editor_width = 520;
+        win.apply_width();
+        pump(Duration::from_millis(300));
+        assert!(
+            win.editor.view.width() <= 520,
+            "editor stuck at {}",
+            win.editor.view.width()
+        );
+        assert!(win.scene_title.width() < wide);
+        assert!(win.scene_title.width() <= win.editor.view.width() - 48);
+        win.title.set_subtitle("");
+        assert_eq!(win.scene_title.text(), "Untitled");
+        win.title.set_subtitle(&title);
         win.settings.borrow_mut().editor_width = 860;
         win.apply_width();
         assert_eq!(win.editor.clamp.maximum_size(), 860);
