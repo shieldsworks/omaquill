@@ -123,9 +123,15 @@ The window works like Scrivener's:
   middle to put it inside. Right-click for New, Rename, Move to Trash.
 - **Editor** (middle): the selected document. Selecting a folder shows its
   **corkboard** of index cards or its **outliner** (Ctrl+2, Ctrl+3). Ctrl+1
-  shows a folder's own text.
+  shows a folder's own text. Cards show the draft status and word count.
+  Select a passage in an editable scene to count its words and characters.
+  Clear the selection to see the document totals again.
 - **Inspector** (right): title, label, status, Include in Compile, the
   synopsis (the card's text) and notes.
+
+In Preferences, adjust **Writing Width** and **Zoom** to suit your screen.
+Neither changes the printed page. F11 hides the controls and scene heading.
+Press Esc to return to your previous sidebar layout.
 
 omaquill saves as you type: a second and a half after you stop, and whenever
 you switch documents or close.
@@ -136,6 +142,7 @@ you switch documents or close.
 | Ctrl+N / Ctrl+Shift+N | New text / new folder |
 | F2 | Rename |
 | Ctrl+B, Ctrl+I, Ctrl+U | Bold, italic, underline |
+| Ctrl+Shift+X | Strikethrough |
 | Ctrl+F | Find in the document |
 | Ctrl+Shift+F | Search the whole project |
 | F11 | Composition mode: full screen, just the text (Esc leaves) |

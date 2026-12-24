@@ -730,8 +730,9 @@ impl Editor {
         rich::logical_plain(&self.buffer)
     }
 
-    pub fn word_count(&self) -> usize {
-        omaquill::rtf::word_count(&self.plain_text())
+    pub fn counts(&self) -> (usize, usize) {
+        let text = self.plain_text();
+        (omaquill::rtf::word_count(&text), text.chars().count())
     }
 
     /// Replace All for this buffer. A held document is reported the way an
@@ -873,18 +874,17 @@ impl Editor {
     /// Formatting at the cursor (or the start of the selection).
     pub fn formatting(&self) -> Formatting {
         let buffer = &self.buffer;
-        let mut at = buffer.iter_at_mark(&buffer.get_insert());
-        let para = rich::tag_names(&{
-            let mut p = at;
-            p.set_line_offset(0);
-            p
-        });
-        if !buffer.has_selection() {
-            at.backward_char();
-        } else if let Some((s, _)) = buffer.selection_bounds() {
-            at = s;
-        }
-        let mut names = rich::tag_names(&at);
+        let mut names = if let Some((start, _)) = buffer.selection_bounds() {
+            rich::tag_names(&start)
+        } else {
+            let at = buffer.iter_at_mark(&buffer.get_insert());
+            let inherited = self.source_tags(&at, &at);
+            if inherited.is_empty() && buffer.char_count() == 0 {
+                self.default_tags.borrow().clone()
+            } else {
+                inherited
+            }
+        };
         for (name, on) in self.pending.borrow().iter() {
             names.retain(|n| n != name);
             if *on {
@@ -892,11 +892,11 @@ impl Editor {
             }
         }
         let has = |n: &str| names.iter().any(|x| x == n);
-        let align = if para.iter().any(|n| n == "p:align=center") {
+        let align = if names.iter().any(|n| n == "p:align=center") {
             Align::Center
-        } else if para.iter().any(|n| n == "p:align=right") {
+        } else if names.iter().any(|n| n == "p:align=right") {
             Align::Right
-        } else if para.iter().any(|n| n == "p:align=justify") {
+        } else if names.iter().any(|n| n == "p:align=justify") {
             Align::Justify
         } else {
             Align::Left
@@ -1683,6 +1683,17 @@ pub(crate) mod tests {
         let t = ed.text();
         assert_eq!(t.paragraphs[0].style.align, Align::Right);
         assert_eq!(t.paragraphs[1].style.align, Align::Center);
+    }
+
+    pub(crate) fn paragraph_start_reports_the_style_typing_will_use() {
+        let ed = Editor::new(true);
+        ed.load(rtf::parse(br"{\rtf1 plain\par {\i slanted}}"));
+        let start = ed.buffer.iter_at_offset(6);
+        ed.buffer.place_cursor(&start);
+        assert!(ed.formatting().italic);
+        ed.toggle("c:i");
+        type_at(&ed, 6, "X");
+        assert!(!ed.text().paragraphs[1].runs[0].style.italic);
     }
 
     pub(crate) fn typing_carries_formatting() {

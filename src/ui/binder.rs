@@ -112,10 +112,10 @@ impl Binder {
             .build();
         let search = gtk::SearchEntry::builder()
             .placeholder_text("Search project")
-            .margin_start(8)
-            .margin_end(8)
-            .margin_top(8)
-            .margin_bottom(4)
+            .margin_start(14)
+            .margin_end(14)
+            .margin_top(14)
+            .margin_bottom(10)
             .build();
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&search);
