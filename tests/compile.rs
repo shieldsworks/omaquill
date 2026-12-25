@@ -1090,10 +1090,11 @@ fn a_pdf_export_reports_what_went_wrong_in_its_renderer() {
     );
     let err = export::run(pdf(), &Stop::default(), &failing).unwrap_err();
     assert_eq!(err, "out of paper");
-    // A renderer that crashes takes nothing else down with it.
-    let crashing = fake_renderer(&dir.0, "crashing", "kill -SEGV $$");
+    // A renderer that dies by signal takes nothing else down with it.
+    // SIGKILL exercises the signal-exit path without dumping core.
+    let crashing = fake_renderer(&dir.0, "crashing", "kill -KILL $$");
     let err = export::run(pdf(), &Stop::default(), &crashing).unwrap_err();
-    assert!(err.contains("SIGSEGV"), "{err}");
+    assert!(err.contains("SIGKILL"), "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), b"the last good compile");
     // Only a PDF needs the renderer.
     let md = dir.0.join("Out.md");

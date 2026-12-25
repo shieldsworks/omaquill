@@ -177,18 +177,135 @@ const MAX_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Largest image omaquill will decode: 100 megapixels, 30,000 on a side.
 const MAX_PIXELS: u64 = 100_000_000;
-const MAX_SIDE: i32 = 30_000;
+const MAX_SIDE: u32 = 30_000;
 
-fn size_ok(w: i32, h: i32) -> bool {
+fn size_ok_u32(w: u32, h: u32) -> bool {
     w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && (w as u64) * (h as u64) <= MAX_PIXELS
 }
 
-/// Decodes `bytes` as an image. The loader reports the size from the
-/// header before it allocates pixels. A size over the limits sets the
-/// loader's size to 0 by 0, which makes gdk-pixbuf stop there, as
-/// `gdk_pixbuf_get_file_info` does, and the result is `None`.
+fn size_ok(w: i32, h: i32) -> bool {
+    match (u32::try_from(w), u32::try_from(h)) {
+        (Ok(w), Ok(h)) => size_ok_u32(w, h),
+        _ => false,
+    }
+}
+
+fn be_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    let pair: [u8; 2] = bytes.get(at..at + 2)?.try_into().ok()?;
+    Some(u16::from_be_bytes(pair))
+}
+
+fn le_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    let pair: [u8; 2] = bytes.get(at..at + 2)?.try_into().ok()?;
+    Some(u16::from_le_bytes(pair))
+}
+
+fn be_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    let quad: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
+    Some(u32::from_be_bytes(quad))
+}
+
+fn le_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    let quad: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(quad))
+}
+
+fn le_i32(bytes: &[u8], at: usize) -> Option<i32> {
+    let quad: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
+    Some(i32::from_le_bytes(quad))
+}
+
+/// Reads the pixel dimensions from common image headers before handing
+/// `bytes` to gdk-pixbuf. On gdk-pixbuf 2.44+ with the glycin backend,
+/// `PixbufLoader::set_size(0, 0)` inside `size-prepared` does not stop
+/// `glycin-image-rs` from allocating and aborting on an oversized image.
+fn header_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.get(12..16) == Some(b"IHDR") {
+        return Some((be_u32(bytes, 16)?, be_u32(bytes, 20)?));
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some((le_u16(bytes, 6)? as u32, le_u16(bytes, 8)? as u32));
+    }
+    if bytes.starts_with(b"BM") {
+        let dib = le_u32(bytes, 14)?;
+        if dib == 12 {
+            return Some((le_u16(bytes, 18)? as u32, le_u16(bytes, 20)? as u32));
+        }
+        if dib >= 40 {
+            return Some((
+                le_i32(bytes, 18)?.unsigned_abs(),
+                le_i32(bytes, 22)?.unsigned_abs(),
+            ));
+        }
+    }
+    if bytes.get(0..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        match bytes.get(12..16) {
+            Some(b"VP8 ") if bytes.get(23..26) == Some(&[0x9d, 0x01, 0x2a]) => {
+                let w = (le_u16(bytes, 26)? & 0x3fff) as u32;
+                let h = (le_u16(bytes, 28)? & 0x3fff) as u32;
+                return Some((w, h));
+            }
+            Some(b"VP8L") if bytes.get(20) == Some(&0x2f) => {
+                let bits = le_u32(bytes, 21)?;
+                return Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1));
+            }
+            Some(b"VP8X") => {
+                let w =
+                    u32::from_le_bytes([*bytes.get(24)?, *bytes.get(25)?, *bytes.get(26)?, 0]) + 1;
+                let h =
+                    u32::from_le_bytes([*bytes.get(27)?, *bytes.get(28)?, *bytes.get(29)?, 0]) + 1;
+                return Some((w, h));
+            }
+            _ => {}
+        }
+    }
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        let mut i = 2usize;
+        while i < bytes.len() {
+            if *bytes.get(i)? != 0xff {
+                return None;
+            }
+            while bytes.get(i) == Some(&0xff) {
+                i += 1;
+            }
+            let marker = *bytes.get(i)?;
+            i += 1;
+            if matches!(marker, 0xd8..=0xda) {
+                return None;
+            }
+            if matches!(marker, 0x00 | 0x01 | 0xd0..=0xd7) {
+                continue;
+            }
+            let len = be_u16(bytes, i)? as usize;
+            if len < 2 || i + len > bytes.len() {
+                return None;
+            }
+            if matches!(
+                marker,
+                0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf
+            ) && len >= 7
+            {
+                let h = be_u16(bytes, i + 3)? as u32;
+                let w = be_u16(bytes, i + 5)? as u32;
+                return Some((w, h));
+            }
+            i += len;
+        }
+    }
+    None
+}
+
+/// Decodes `bytes` as an image. Oversized headers are rejected before
+/// gdk-pixbuf sees the bytes; for other formats the loader reports the
+/// size from `size-prepared` before allocating pixels and sets the
+/// loader's size to 0 by 0 when over the limits.
 fn decode_image(bytes: &[u8]) -> Option<gtk::gdk_pixbuf::Pixbuf> {
     use std::cell::Cell;
+    if let Some((w, h)) = header_size(bytes)
+        && !size_ok_u32(w, h)
+    {
+        return None;
+    }
     let loader = gtk::gdk_pixbuf::PixbufLoader::new();
     let refused = Rc::new(Cell::new(false));
     let sized = Rc::new(Cell::new(false));
@@ -905,10 +1022,53 @@ pub(super) mod tests {
     #[test]
     fn images_are_size_checked_and_only_documents_open() {
         assert!(decode_image(&png(1, 1)).is_some());
+        assert_eq!(
+            header_size(&png(100_000, 100_000)),
+            Some((100_000, 100_000))
+        );
         assert!(
             decode_image(&png(100_000, 100_000)).is_none(),
             "a 10-gigapixel header was accepted"
         );
+        assert!(
+            decode_image(&png(30_001, 1)).is_none(),
+            "a side over MAX_SIDE was accepted"
+        );
+        assert!(
+            decode_image(&png(10_001, 10_000)).is_none(),
+            "over MAX_PIXELS was accepted"
+        );
+        // Oversized GIF, BMP, JPEG, and WebP headers are rejected before decoding.
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&30_001u16.to_le_bytes());
+        gif.extend_from_slice(&1u16.to_le_bytes());
+        assert_eq!(header_size(&gif), Some((30_001, 1)));
+        assert!(decode_image(&gif).is_none());
+
+        let mut bmp = vec![0u8; 26];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&40_000i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&(-1i32).to_le_bytes());
+        assert_eq!(header_size(&bmp), Some((40_000, 1)));
+        assert!(decode_image(&bmp).is_none());
+
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x75, 0x31, 0x75, 0x31, 0x01, 0x01, 0x11,
+            0x00,
+        ];
+        assert_eq!(header_size(&jpeg), Some((0x7531, 0x7531)));
+        assert!(decode_image(&jpeg).is_none());
+
+        let mut webp = vec![0u8; 30];
+        webp[0..4].copy_from_slice(b"RIFF");
+        webp[8..12].copy_from_slice(b"WEBP");
+        webp[12..16].copy_from_slice(b"VP8X");
+        webp[24..27].copy_from_slice(&[0x30, 0x75, 0x00]); // 30_000 + 1
+        webp[27..30].copy_from_slice(&[0x00, 0x00, 0x00]); // 0 + 1
+        assert_eq!(header_size(&webp), Some((30_001, 1)));
+        assert!(decode_image(&webp).is_none());
+
         assert!(decode_image(b"").is_none());
         assert!(decode_image(b"not an image").is_none());
 
