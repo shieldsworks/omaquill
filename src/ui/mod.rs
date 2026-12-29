@@ -8,6 +8,7 @@
 
 mod binder;
 mod board;
+mod cloud;
 mod dialogs;
 mod editor;
 mod find_replace;
@@ -105,6 +106,8 @@ pub struct Win {
     selection_timer: RefCell<Option<glib::SourceId>>,
     total_words: gtk::Label,
     save_state: gtk::Label,
+    cloud_state: gtk::Label,
+    book: RefCell<Option<crate::github::Book>>,
     welcome_recent: gtk::ListBox,
 
     binder: binder::Binder,
@@ -381,6 +384,7 @@ fn primary_menu() -> gio::Menu {
     menu.append_section(None, &file);
     let project = gio::Menu::new();
     project.append(Some("Back Up Now"), Some("win.backup"));
+    project.append(Some("Back Up to GitHub…"), Some("win.github"));
     project.append(Some("Show Backups"), Some("win.show-backups"));
     project.append(Some("Empty Trash…"), Some("win.empty-trash"));
     menu.append_section(None, &project);
@@ -657,6 +661,12 @@ impl Win {
         status.append(&selection);
         status.append(&doc_words);
         status.append(&save_state);
+        let cloud_state = gtk::Label::builder()
+            .visible(false)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["dim-label"])
+            .build();
+        status.append(&cloud_state);
         status.append(&total_words);
         let goal = gtk::ProgressBar::builder()
             .css_classes(["omaquill-goal"])
@@ -776,6 +786,8 @@ impl Win {
             selection_timer: RefCell::new(None),
             total_words,
             save_state,
+            cloud_state,
+            book: RefCell::new(None),
             welcome_recent,
             binder,
             board,
@@ -803,6 +815,7 @@ impl Win {
 
     fn wire(self: &Rc<Self>) {
         self.add_actions();
+        self.watch_cloud();
         self.wire_binder();
         self.wire_board();
         self.wire_inspector();
@@ -1035,6 +1048,7 @@ impl Win {
         simple("compile", |w| w.show_compile());
         simple("preferences", |w| w.show_preferences());
         simple("about", |w| w.show_about());
+        simple("github", Win::github_dialog);
         simple("backup", |w| w.backup_now());
         simple("show-backups", |_| {
             let dir = omaquill::state::backup_dir();
@@ -1265,6 +1279,8 @@ impl Win {
         today.save();
         *self.today.borrow_mut() = Some(today);
         let spell_path = project.path.clone();
+        *self.book.borrow_mut() = crate::github::Book::new(&project);
+        self.refresh_cloud();
         *self.project.borrow_mut() = Some(project);
         self.spell.set_project(&spell_path);
 
@@ -1368,7 +1384,18 @@ impl Win {
                 path.set_extension("scriv");
             }
             match Project::create(&path) {
-                Ok(_) => w.open_project(&path),
+                Ok(_) => {
+                    w.open_project(&path);
+                    if w.project.borrow().as_ref().is_some_and(|p| p.path == path) {
+                        let toast = adw::Toast::builder()
+                            .title("Project saved locally")
+                            .button_label("Set Up GitHub Backup")
+                            .action_name("win.github")
+                            .timeout(12)
+                            .build();
+                        w.toasts.add_toast(toast);
+                    }
+                }
                 Err(e) => w.toast(&format!("Couldn't create the project: {e}")),
             }
         });
@@ -1708,6 +1735,10 @@ impl Win {
                 expanded: self.binder.expanded(),
             };
             view.save(&p.path);
+            if let Some(book) = self.book.take().filter(|b| b.enabled()) {
+                book.on_close();
+            }
+            self.refresh_cloud();
         }
         if let Some(t) = self.today.borrow_mut().as_mut() {
             t.open = false;

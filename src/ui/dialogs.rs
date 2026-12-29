@@ -750,7 +750,38 @@ pub(super) mod tests {
 
     pub fn writing_workspace() {
         let (_dir, win, chapter) = project_window("Workspace", "First light");
+        assert!(!win.cloud_state.is_visible());
+        let book = win.book.borrow().clone().unwrap();
+        assert!(!book.enabled());
+        pump_until(|| win.scene_title.width() > 0);
+        win.offer_repository(book.clone(), "test-writer".into());
+        let setup = win
+            .window
+            .visible_dialog()
+            .unwrap()
+            .downcast::<adw::AlertDialog>()
+            .unwrap();
+        assert!(
+            setup
+                .body()
+                .contains("private repository under test-writer")
+        );
+        assert!(setup.body().contains("Trash"));
+        assert_eq!(setup.close_response(), "cancel");
+        // Libadwaita 1.5 opens the sheet on the second frame after mapping.
+        pump_until(|| setup.is_mapped());
+        let frames = Rc::new(std::cell::Cell::new(0));
+        let count = frames.clone();
+        setup.add_tick_callback(move |_, _| {
+            count.set(count.get() + 1);
+            glib::ControlFlow::from(count.get() < 3)
+        });
+        pump_until(|| frames.get() == 3);
+        assert!(setup.close());
+        pump_until(|| win.window.visible_dialog().is_none());
+        assert!(!book.enabled());
         super::super::board::tests::check_folder_views(&win, &chapter);
+        assert_eq!(win.book.borrow().as_ref(), Some(&book));
         pump_until(|| win.scene_title.width() > 0);
         assert_eq!(win.scene_title.text(), "Chapter");
         let title = "The keeper & the sea ".repeat(20);
@@ -955,6 +986,7 @@ pub(super) mod tests {
     }
 
     /// Runs the main loop until `done` holds.
+    #[track_caller]
     fn pump_until(done: impl Fn() -> bool) {
         let context = glib::MainContext::default();
         let end = Instant::now() + Duration::from_secs(10);

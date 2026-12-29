@@ -239,11 +239,42 @@ loses any Scrivener-only formatting listed above.
 
 - When omaquill opens a project, it zips the whole project into
   `~/.local/share/omaquill/backups/` only when Backups to Keep is above
-  zero. 0 turns backups off. It keeps the last 10 per project; Preferences
+  zero. 0 turns automatic local backups off. It keeps the last 10 per project; Preferences
   changes that.
 - Files are written to a temporary name and renamed into place, so a crash
   or power cut never leaves half a chapter.
 - Logging out or shutting down closes the window cleanly and saves.
+
+## Private GitHub backups
+
+Choose **Set Up GitHub Backup** after creating a project, or open **Back Up
+to GitHub…** in the project menu. Sign in through GitHub CLI, check the
+account and repository name, then choose **Create Private Backup**.
+Omaquill creates a private repository and schedules the first backup.
+This requires GitHub CLI (`gh`) and a systemd user session. On Omarchy
+the setup dialog can start the GitHub CLI installer.
+
+Each project is opt-in. The unencrypted `omaquill.zip` includes the whole
+project, including research, notes and Trash, except for symlinks, Git
+metadata and in-progress save files. The ZIP must be under 100 MiB.
+Anyone with read access to the repository can download it and its history.
+
+While you’re logged into Linux, the timer checks every 15 minutes, even
+with the editor closed. Closing the project after a successful save also
+requests a check. Only changes create a new version. Offline checks retry
+on the next interval. Hover over the GitHub status for the last successful
+check, or open **Back Up to GitHub…** to check now or turn backups off.
+Local saves and local ZIP backups work independently.
+
+To restore, download `omaquill.zip` from the repository (use the file’s
+history for an older version), extract it into an empty folder, then
+open the recovered `.scriv` in Omaquill. Turning backups off keeps the
+versions already on GitHub. Turn them off before moving a project, and
+set them up again at the new location.
+
+For an existing private repository, `omaquill github-connect PROJECT.scriv
+OWNER/REPO` creates a separate `omaquill-backups` branch from the default
+branch. It refuses an existing branch of that name.
 
 ## The Omarchy bar widget
 
