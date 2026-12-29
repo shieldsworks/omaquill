@@ -1738,6 +1738,7 @@ impl Win {
             if let Some(book) = self.book.take().filter(|b| b.enabled()) {
                 book.on_close();
             }
+            self.refresh_cloud();
         }
         if let Some(t) = self.today.borrow_mut().as_mut() {
             t.open = false;

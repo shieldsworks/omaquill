@@ -767,6 +767,8 @@ pub(super) mod tests {
         );
         assert!(setup.body().contains("Trash"));
         assert_eq!(setup.close_response(), "cancel");
+        // Let the opening animation run before requesting dismissal on libadwaita 1.5.
+        pump(Duration::from_millis(200));
         setup.close();
         pump_until(|| win.window.visible_dialog().is_none());
         assert!(!book.enabled());

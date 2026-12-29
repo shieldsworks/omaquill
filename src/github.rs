@@ -72,9 +72,15 @@ impl Book {
 
     pub fn disable(&self) -> Result<()> {
         let unit = self.unit();
-        control(&["disable", "--now", &format!("{unit}.timer")])?;
-        control(&["stop", &format!("{unit}.service")])?;
-        fs::remove_file(self.dir().join("destination")).map_err(error)
+        fs::remove_file(self.dir().join("destination")).map_err(error)?;
+        let disabled = control(&["disable", "--now", &format!("{unit}.timer")]);
+        let stopped = control(&["stop", &format!("{unit}.service")]);
+        disabled.and(stopped)?;
+        let units = state::config_dir().with_file_name("systemd").join("user");
+        for suffix in ["timer", "service"] {
+            fs::remove_file(units.join(format!("{unit}.{suffix}"))).map_err(error)?;
+        }
+        control(&["daemon-reload"])
     }
 
     pub fn setup(&self, login: &str, name: &str) -> Result<()> {
@@ -87,7 +93,7 @@ impl Book {
         if self.enabled() {
             return Err("Backups are already configured.".into());
         }
-        control(&["show-environment"])?;
+        self.prepare()?;
         if account()? != login {
             return Err("The signed-in GitHub account changed. Open setup again.".into());
         }
@@ -119,14 +125,29 @@ impl Book {
         self.install(&repo, id, branch)
     }
 
-    fn install(&self, repo: &str, id: &str, branch: &str) -> Result<()> {
-        let dir = self.dir();
-        fs::create_dir_all(&dir).map_err(error)?;
+    fn prepare(&self) -> Result<()> {
+        control(&["show-environment"])?;
+        let base = state::state_dir();
+        fs::create_dir_all(&base).map_err(error)?;
+        fsdir::Dir::open(&base)
+            .and_then(|d| d.private_dir("github".as_ref()))
+            .and_then(|d| d.private_dir(self.id.as_ref()))
+            .map_err(error)?;
+        self.write_units()
+    }
+
+    fn write_units(&self) -> Result<()> {
         let units = state::config_dir().with_file_name("systemd").join("user");
         fs::create_dir_all(&units).map_err(error)?;
         let unit = self.unit();
         let exe = std::env::current_exe().map_err(error)?;
-        let exe = exe.to_str().ok_or("Invalid application path")?;
+        if !exe.is_file() {
+            return Err("Restart Omaquill before setting up backups.".into());
+        }
+        let exe = exe
+            .to_str()
+            .filter(|s| !s.contains(['\r', '\n']))
+            .ok_or("Invalid application path")?;
         let exe = exe
             .replace('\\', "\\\\")
             .replace('"', "\\\"")
@@ -139,7 +160,12 @@ impl Book {
         let timer = "[Unit]\nDescription=Check for changes to an Omaquill project\n[Timer]\nOnStartupSec=2min\nOnUnitActiveSec=15min\nAccuracySec=10s\n[Install]\nWantedBy=timers.target\n";
         write(&units.join(format!("{unit}.service")), &service)?;
         write(&units.join(format!("{unit}.timer")), timer)?;
-        control(&["daemon-reload"])?;
+        control(&["daemon-reload"])
+    }
+
+    fn install(&self, repo: &str, id: &str, branch: &str) -> Result<()> {
+        let dir = self.dir();
+        let unit = self.unit();
         let destination = dir.join("destination");
         let _ = fs::remove_file(dir.join("success"));
         write(&dir.join("status"), "Waiting for first backup")?;
@@ -159,10 +185,18 @@ fn directory(id: &str) -> PathBuf {
     state::state_dir().join("github").join(id)
 }
 fn write(path: &Path, text: &str) -> Result<()> {
-    fsdir::write_atomic(path, text.as_bytes()).map_err(error)
+    use std::os::unix::fs::PermissionsExt;
+    fsdir::write_atomic(path, text.as_bytes()).map_err(error)?;
+    let parent = path.parent().ok_or("Missing state directory")?;
+    let name = path.file_name().ok_or("Missing state filename")?;
+    fsdir::Dir::open(parent)
+        .and_then(|d| d.open_file(Path::new(name)))
+        .and_then(|f| f.set_permissions(fs::Permissions::from_mode(0o600)))
+        .map_err(error)
 }
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
+        && !name.to_ascii_lowercase().ends_with(".git")
         && name.len() <= 100
         && !matches!(name, "." | "..")
         && name
@@ -303,6 +337,9 @@ fn sync(id: &str, dir: &Path) -> Result<()> {
         body.push_str(&format!(r#","sha":"{previous}""#));
     }
     body.push('}');
+    if fs::read_to_string(dir.join("destination")).map_err(error)? != config {
+        return Err("Backup destination changed.".into());
+    }
     let uploaded = api(
         &format!("repos/{repo}/contents/omaquill.zip"),
         &["-X", "PUT", "--jq", ".content.sha"],
@@ -338,6 +375,7 @@ pub fn connect(args: &[String]) -> Result<()> {
     }
     let record = api(&format!("repos/{repo}"), &["--jq", METADATA], None)?;
     let id = verify(&record, repo, None)?;
+    book.prepare()?;
     let branch = record.split_whitespace().nth(3).ok_or("Missing branch")?;
     let sha = api(
         &format!("repos/{repo}/git/ref/heads/{branch}"),
@@ -377,7 +415,17 @@ mod tests {
         ] {
             assert!(verify(record, repo, Some("12")).is_err());
         }
-        for name in ["", ".", "..", "../other", "x\ny", "a/b", "a?token=x"] {
+        for name in [
+            "",
+            ".",
+            "..",
+            "../other",
+            "x\ny",
+            "a/b",
+            "a?token=x",
+            "book.git",
+            "book.GIT",
+        ] {
             assert!(!valid_name(name));
         }
         assert_eq!(blob(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
@@ -392,7 +440,43 @@ mod tests {
             let book = Book::new(&project).unwrap();
             assert!(!book.enabled());
             assert!(book.setup("different-account", "book").is_err());
+            let args = [book.path.display().to_string(), "writer/book".into()];
+            fs::write(root.join("no-manager"), "").unwrap();
+            assert!(connect(&args).is_err());
+            assert!(!root.join("branch").exists());
+            fs::remove_file(root.join("no-manager")).unwrap();
+            connect(&args).unwrap();
+            assert!(root.join("branch").exists());
+            assert!(
+                fs::read_to_string(book.dir().join("destination"))
+                    .unwrap()
+                    .ends_with("omaquill-backups\n")
+            );
+            book.disable().unwrap();
             book.setup("writer", "book").unwrap();
+            for file in [
+                book.dir(),
+                book.dir().join("destination"),
+                book.dir().join("status"),
+            ] {
+                assert_eq!(fs::metadata(file).unwrap().permissions().mode() & 0o077, 0);
+            }
+            assert!(run("../invalid").is_err());
+            for record in [
+                "writer/book 42 public main true false",
+                "writer/book 52 private main true false",
+            ] {
+                fs::write(root.join("metadata"), record).unwrap();
+                assert!(run(&book.id).is_err());
+                assert!(!root.join("body").exists());
+            }
+            fs::remove_file(root.join("metadata")).unwrap();
+            let parked = root.join("original");
+            fs::rename(&book.path, &parked).unwrap();
+            Project::create(&book.path).unwrap();
+            assert!(run(&book.id).unwrap_err().contains("location changed"));
+            fs::rename(&book.path, root.join("replacement")).unwrap();
+            fs::rename(parked, &book.path).unwrap();
             assert!(book.enabled());
             let timer = state::config_dir()
                 .with_file_name("systemd")
@@ -449,7 +533,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("omaquill-github-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         for (name, script) in [
-            ("systemctl", "#!/bin/sh\nexit 0"),
+            (
+                "systemctl",
+                "#!/bin/sh\ntest ! -f \"$OMAQUILL_GITHUB_TEST_ROOT/no-manager\"",
+            ),
             (
                 "gh",
                 r#"#!/bin/sh
@@ -459,7 +546,9 @@ test ! -f offline || exit 1
 case "$4" in
     user) echo writer ;;
     user/repos) case "$*" in *private=true*auto_init=true*) echo 42 ;; *) exit 1 ;; esac ;;
-    repos/writer/book) echo 'writer/book 42 private main true false' ;;
+    repos/writer/book) if test -f metadata; then cat metadata; else echo 'writer/book 42 private main true false'; fi ;;
+    repos/writer/book/git/ref/heads/main) echo abc ;;
+    repos/writer/book/git/refs) case "$*" in *ref=refs/heads/omaquill-backups*sha=abc*) touch branch ;; *) exit 1 ;; esac ;;
     repos/writer/book/git/trees/main) if test -f remote; then cat remote; fi ;;
     repos/writer/book/contents/omaquill.zip) cat >body; cat digest ;;
     *) exit 1 ;;

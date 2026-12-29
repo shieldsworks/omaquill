@@ -1729,9 +1729,15 @@ fn archive<W: io::Write>(root: &Dir, output: W, mut remaining: Option<usize>) ->
                     let bytes = if let Some(left) = &mut remaining {
                         use io::Read;
                         let mut bytes = Vec::new();
-                        d.open_file(one)?
-                            .take(*left as u64)
-                            .read_to_end(&mut bytes)?;
+                        let file = match d.open_file(one) {
+                            Ok(file) => file,
+                            Err(e) if skip(&e) => continue,
+                            Err(e) => return Err(e.into()),
+                        };
+                        if file.metadata()?.len() >= *left as u64 {
+                            return Err(archive_limit());
+                        }
+                        file.take(*left as u64).read_to_end(&mut bytes)?;
                         if bytes.len() >= *left {
                             return Err(archive_limit());
                         }

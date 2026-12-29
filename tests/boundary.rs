@@ -242,6 +242,7 @@ fn a_backup_raced_by_link_swaps_never_reads_outside() {
     let parked = data.join("parked");
     let outside_item = private.join("Files/Data").join(SCENE);
     let secret = private.join("bashrc");
+    let open = omaquill::project::Project::open(&project).unwrap();
     let swapper = Swapper::start(move || {
         plant_link(&secret, &chapter);
         let _ = std::fs::remove_file(&chapter);
@@ -260,6 +261,12 @@ fn a_backup_raced_by_link_swaps_never_reads_outside() {
     while started.elapsed() < RACE_FOR {
         n += 1;
         let now = format!("2026-10-21 07:{:02}:{:02} -0700", (n / 60) % 60, n % 60);
+        let cloud = omaquill::project::github_archive(&open).unwrap();
+        assert!(
+            !cloud
+                .windows(b"export SECRET".len())
+                .any(|w| w == b"export SECRET")
+        );
         match omaquill::project::backup_at(&project, &backups, 5, &now) {
             Ok(zip) => {
                 ok += 1;
@@ -699,4 +706,21 @@ fn removing_a_copy_removes_only_its_folder() {
     assert!(png.exists());
     assert!(copies.remove(&base.join("content.png")).is_err());
     assert!(keep.exists());
+}
+
+#[test]
+fn github_archive_rejects_oversize_files() {
+    let s = scratch("cloud-size");
+    let path = s.0.join("Lighthouse.scriv");
+    let project = omaquill::project::Project::open(&path).unwrap();
+    std::fs::File::create(path.join("large"))
+        .unwrap()
+        .set_len(100 * 1024 * 1024)
+        .unwrap();
+    assert!(
+        omaquill::project::github_archive(&project)
+            .unwrap_err()
+            .to_string()
+            .contains("100 MiB")
+    );
 }
