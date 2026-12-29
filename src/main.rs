@@ -10,6 +10,7 @@
 //!     or for PDF a 6x9" paperback)
 //! ```
 
+mod github;
 mod ui;
 
 use omaquill::compile::{self, Format, Options};
@@ -33,6 +34,8 @@ fn main() -> ExitCode {
             print!("{}", USAGE);
             ExitCode::SUCCESS
         }
+        Some("github-connect") => cli(github::connect(&args[2..])),
+        Some("github-backup") => cli(github::run(args.get(2).map_or("", String::as_str))),
         Some("check") => cli(check(&args[2..])),
         Some("compile") => cli(compile_cli(&args[2..])),
         // The window's PDF compiles run here, a process each.

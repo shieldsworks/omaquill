@@ -1665,7 +1665,32 @@ fn is_backup_name(n: &str) -> bool {
 /// out, including one swapped in while the backup runs.
 fn write_backup(root: &Dir, folder: &Dir, tmp: &OsStr) -> Result<()> {
     let file = open_backup_temp(folder, tmp)?;
-    let mut zip = zip::ZipWriter::new(io::BufWriter::new(file));
+    use io::Write;
+    let mut buffered = archive(root, io::BufWriter::new(file), None)?;
+    buffered.flush()?;
+    buffered
+        .into_inner()
+        .map_err(|e| e.into_error())?
+        .sync_all()?;
+    Ok(())
+}
+
+/// Build an offsite copy from the open folder, excluding Git's private metadata.
+pub fn github_archive(project: &Project) -> Result<Vec<u8>> {
+    let limit = 100 * 1024 * 1024;
+    let data = archive(&project.root, Vec::new(), Some(limit))?;
+    if data.len() >= limit {
+        return Err(archive_limit());
+    }
+    Ok(data)
+}
+
+fn archive_limit() -> Error {
+    Error::Invalid("The ZIP exceeds the 100 MiB backup limit.".into())
+}
+
+fn archive<W: io::Write>(root: &Dir, output: W, mut remaining: Option<usize>) -> Result<W> {
+    let mut zip = zip::ZipWriter::new(output);
     let top = root
         .path()
         .file_name()
@@ -1691,6 +1716,9 @@ fn write_backup(root: &Dir, folder: &Dir, tmp: &OsStr) -> Result<()> {
         let mut names = d.entries()?;
         names.sort();
         for fname in names {
+            if remaining.is_some() && fname == ".git" {
+                continue;
+            }
             let one = Path::new(&fname);
             match d.kind(one)? {
                 Some(fsdir::Kind::Dir) => stack.push(rel.join(&fname)),
@@ -1698,12 +1726,25 @@ fn write_backup(root: &Dir, folder: &Dir, tmp: &OsStr) -> Result<()> {
                     if fname.to_string_lossy().contains(".omaquill-tmp") {
                         continue; // a save in flight
                     }
-                    let bytes = match d.read(one) {
-                        Ok(b) => b,
-                        // Renamed away mid-backup by a save, or swapped for a
-                        // symlink: skip it.
-                        Err(e) if skip(&e) => continue,
-                        Err(e) => return Err(e.into()),
+                    let bytes = if let Some(left) = &mut remaining {
+                        use io::Read;
+                        let mut bytes = Vec::new();
+                        d.open_file(one)?
+                            .take(*left as u64)
+                            .read_to_end(&mut bytes)?;
+                        if bytes.len() >= *left {
+                            return Err(archive_limit());
+                        }
+                        *left -= bytes.len();
+                        bytes
+                    } else {
+                        match d.read(one) {
+                            Ok(b) => b,
+                            // Renamed away mid-backup by a save, or swapped for a
+                            // symlink: skip it.
+                            Err(e) if skip(&e) => continue,
+                            Err(e) => return Err(e.into()),
+                        }
                     };
                     let entry = format!("{top}/{}", rel.join(&fname).to_string_lossy());
                     zip.add(&entry, &bytes)?;
@@ -1712,14 +1753,7 @@ fn write_backup(root: &Dir, folder: &Dir, tmp: &OsStr) -> Result<()> {
             }
         }
     }
-    use io::Write;
-    let mut buffered = zip.finish()?;
-    buffered.flush()?;
-    buffered
-        .into_inner()
-        .map_err(|e| e.into_error())?
-        .sync_all()?;
-    Ok(())
+    Ok(zip.finish()?)
 }
 
 /// Links `tmp` in `folder` to the next free backup name, removes `tmp`, and
