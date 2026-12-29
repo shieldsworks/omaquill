@@ -753,6 +753,7 @@ pub(super) mod tests {
         assert!(!win.cloud_state.is_visible());
         let book = win.book.borrow().clone().unwrap();
         assert!(!book.enabled());
+        pump_until(|| win.scene_title.width() > 0);
         win.offer_repository(book.clone(), "test-writer".into());
         let setup = win
             .window
@@ -767,9 +768,16 @@ pub(super) mod tests {
         );
         assert!(setup.body().contains("Trash"));
         assert_eq!(setup.close_response(), "cancel");
-        // Let the opening animation run before requesting dismissal on libadwaita 1.5.
-        pump(Duration::from_millis(200));
-        setup.close();
+        // Libadwaita 1.5 opens the sheet on the second frame after mapping.
+        pump_until(|| setup.is_mapped());
+        let frames = Rc::new(std::cell::Cell::new(0));
+        let count = frames.clone();
+        setup.add_tick_callback(move |_, _| {
+            count.set(count.get() + 1);
+            glib::ControlFlow::from(count.get() < 3)
+        });
+        pump_until(|| frames.get() == 3);
+        assert!(setup.close());
         pump_until(|| win.window.visible_dialog().is_none());
         assert!(!book.enabled());
         super::super::board::tests::check_folder_views(&win, &chapter);
@@ -978,6 +986,7 @@ pub(super) mod tests {
     }
 
     /// Runs the main loop until `done` holds.
+    #[track_caller]
     fn pump_until(done: impl Fn() -> bool) {
         let context = glib::MainContext::default();
         let end = Instant::now() + Duration::from_secs(10);
